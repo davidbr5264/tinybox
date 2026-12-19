@@ -144,10 +144,10 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
             )
             setOnItemClickListener { _, _, position, _ ->
-                launchVirtualApp(adapter.getItem(position))
+                launchVirtualApp(this@MainActivity.adapter.getItem(position))
             }
             setOnItemLongClickListener { _, _, position, _ ->
-                showAppOptionsDialog(adapter.getItem(position))
+                showAppOptionsDialog(this@MainActivity.adapter.getItem(position))
                 true
             }
         }
