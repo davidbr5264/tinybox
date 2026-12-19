@@ -14,12 +14,16 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class LogViewerActivity : AppCompatActivity() {
 
     private lateinit var logText: TextView
+    private var loadJob: Job? = null
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -27,18 +31,21 @@ class LogViewerActivity : AppCompatActivity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(24, 24, 24, 24)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
         }
 
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
 
+        val rowParams = { LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) }
         val refreshBtn = Button(this).apply {
+            layoutParams = rowParams()
             text = "Refresh"
             setOnClickListener { loadLogs() }
         }
         val copyBtn = Button(this).apply {
+            layoutParams = rowParams()
             text = "Copy"
             setOnClickListener {
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -47,6 +54,7 @@ class LogViewerActivity : AppCompatActivity() {
             }
         }
         val clearBtn = Button(this).apply {
+            layoutParams = rowParams()
             text = "Clear Crash"
             setOnClickListener {
                 CrashLogger.clearLastCrash(this@LogViewerActivity)
@@ -62,7 +70,7 @@ class LogViewerActivity : AppCompatActivity() {
             typeface = Typeface.MONOSPACE
             textSize = 11f
             setTextIsSelectable(true)
-            setPadding(0, 16, 0, 16)
+            setPadding(0, dp(8), 0, dp(8))
         }
 
         val scroll = ScrollView(this).apply {
@@ -80,11 +88,12 @@ class LogViewerActivity : AppCompatActivity() {
 
     private fun loadLogs() {
         logText.text = "Loading logs..."
-        lifecycleScope.launch {
+        loadJob?.cancel() // rapid Refresh taps must not stack up logcat processes
+        loadJob = lifecycleScope.launch {
             val content = withContext(Dispatchers.IO) {
                 val crash = CrashLogger.readLastCrash(this@LogViewerActivity)
                 val logcat = CrashLogger.readRecentLogcat(150)
-                "=== LAST CRASH ===\n$crash\n\n=== LOGCAT (*:W) ===\n$logcat"
+                "=== CRASH HISTORY (newest last) ===\n$crash\n\n=== LOGCAT (*:W) ===\n$logcat"
             }
             logText.text = content
         }

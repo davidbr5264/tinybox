@@ -1,16 +1,17 @@
 package com.example.tinybox
 
-import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.text.Editable
+import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.Menu
 import android.view.MenuItem
+import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.CheckBox
@@ -20,22 +21,42 @@ import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
+import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/**
+ * Threading rule for this class: anything that touches [SandboxBridge] or the package manager
+ * runs on Dispatchers.IO (it becomes binder/IPC work once :Bcore is active); only view updates
+ * and dialogs run on the main thread.
+ */
 class MainActivity : AppCompatActivity() {
 
+    private companion object {
+        const val EXTRA_LAUNCH_PKG = "launch_pkg"
+        const val STATE_QUERY = "search_query"
+    }
+
     private var allApps: List<VirtualAppInfo> = emptyList()
+    private var knownPackages: Set<String> = emptySet()
+    private var refreshJob: Job? = null
+    private var importing = false
+
     private lateinit var adapter: VirtualAppAdapter
     private lateinit var statusText: TextView
     private lateinit var microgCardText: TextView
+    private lateinit var emptyText: TextView
     private lateinit var searchBox: EditText
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     private val apkPicker = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -45,11 +66,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        handleShortcutIntent(intent)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(24, 20, 24, 20)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -61,11 +81,11 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.parseColor("#1E293B"))
-            setPadding(20, 14, 20, 14)
+            setPadding(dp(10), dp(7), dp(10), dp(7))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = 14 }
+            ).apply { bottomMargin = dp(7) }
         }
         microgCardText = TextView(this).apply {
             textSize = 12f
@@ -76,13 +96,10 @@ class MainActivity : AppCompatActivity() {
             text = "Open"
             textSize = 12f
             setOnClickListener {
-                if (!SandboxBridge.launchApp(SandboxBridge.PKG_MICROG_GMS)) {
-                    Toast.makeText(
-                        this@MainActivity,
-                        "Install microG GmsCore APK into TinyBox first.",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
+                launchByPackage(
+                    SandboxBridge.PKG_MICROG_GMS,
+                    "Install microG GmsCore APK into TinyBox first."
+                )
             }
         }
         microgCard.addView(microgCardText)
@@ -91,31 +108,19 @@ class MainActivity : AppCompatActivity() {
         statusText = TextView(this).apply {
             textSize = 12f
             setTextColor(Color.GRAY)
-            setPadding(0, 0, 0, 10)
+            setPadding(0, 0, 0, dp(5))
         }
 
         // Action row: Import APK/Bundle + Clone Device App + Freeze All
-        val actionRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        val importBtn = Button(this).apply {
-            text = "Import APK"
+        val actionRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun actionButton(label: String, onClick: () -> Unit) = Button(this).apply {
+            text = label
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener { apkPicker.launch(arrayOf("*/*")) }
+            setOnClickListener { onClick() }
         }
-        val cloneBtn = Button(this).apply {
-            text = "Clone App"
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener { showCloneDialog() }
-        }
-        val freezeAllBtn = Button(this).apply {
-            text = "Freeze All"
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener { freezeAllApps() }
-        }
-        actionRow.addView(importBtn)
-        actionRow.addView(cloneBtn)
-        actionRow.addView(freezeAllBtn)
+        actionRow.addView(actionButton("Import APK") { apkPicker.launch(arrayOf("*/*")) })
+        actionRow.addView(actionButton("Clone App") { showCloneDialog() })
+        actionRow.addView(actionButton("Freeze All") { freezeAllApps() })
 
         // Search filter
         searchBox = EditText(this).apply {
@@ -124,22 +129,25 @@ class MainActivity : AppCompatActivity() {
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                    applyFilter(s?.toString().orEmpty())
+                    applyFilter()
                 }
                 override fun afterTextChanged(s: Editable?) {}
             })
         }
 
-        val emptyView = TextView(this).apply {
-            text = "No sandboxed apps installed yet.\nTap 'Import APK' for .apk / .apks / .xapk / .apkm bundles\nor 'Clone App' to copy an existing device app."
+        emptyText = TextView(this).apply {
             gravity = Gravity.CENTER
-            setPadding(24, 64, 24, 64)
+            setPadding(dp(12), dp(32), dp(12), dp(32))
         }
 
-        adapter = VirtualAppAdapter(this)
+        adapter = VirtualAppAdapter(
+            context = this,
+            scope = lifecycleScope,
+            iconLoader = { pkg -> SandboxBridge.loadIcon(this, pkg) }
+        )
         val listView = ListView(this).apply {
             this.adapter = this@MainActivity.adapter
-            this.emptyView = emptyView
+            this.emptyView = emptyText
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
             )
@@ -157,21 +165,36 @@ class MainActivity : AppCompatActivity() {
         root.addView(actionRow)
         root.addView(searchBox)
         root.addView(listView)
-        root.addView(emptyView)
+        root.addView(emptyText)
         setContentView(root)
 
-        refreshInstalledApps()
+        // Restore the typed filter across rotation (the EditText has no id, so the framework won't).
+        savedInstanceState?.getString(STATE_QUERY)?.let { searchBox.setText(it) }
+        updateEmptyText()
+
+        // Only act on a shortcut when freshly launched: after rotation the same Intent is replayed
+        // and would otherwise start the virtual app again.
+        if (savedInstanceState == null) handleShortcutIntent(intent)
+
+        // A process kill mid-import leaves temp folders behind; sweep old ones.
+        lifecycleScope.launch(Dispatchers.IO) { SplitApkExtractor.cleanupStale(applicationContext) }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_QUERY, searchBox.text?.toString().orEmpty())
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleShortcutIntent(intent)
     }
 
     override fun onResume() {
         super.onResume()
-        SandboxBridge.autoFreezeBackgroundApps(this, null)
-        refreshInstalledApps()
+        // Single load path: auto-freeze (if enabled) and list refresh run together, off-thread.
+        refreshInstalledApps(autoFreeze = true)
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
@@ -191,97 +214,155 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleShortcutIntent(intent: Intent?) {
-        val pkg = intent?.getStringExtra("launch_pkg") ?: return
-        SandboxBridge.launchApp(pkg)
+        val pkg = intent?.getStringExtra(EXTRA_LAUNCH_PKG) ?: return
+        intent.removeExtra(EXTRA_LAUNCH_PKG) // consume: a pending extra must not relaunch later
+        launchByPackage(pkg, "Would launch $pkg")
     }
 
-    private fun refreshInstalledApps() {
-        allApps = SandboxBridge.getInstalledApps(this)
-        val gmsOk = SandboxBridge.isInstalled(this, SandboxBridge.PKG_MICROG_GMS)
-        val vendingOk = SandboxBridge.isInstalled(this, SandboxBridge.PKG_MICROG_VENDING)
-        microgCardText.text = "microG: GmsCore ${if (gmsOk) "✓" else "✗"}  •  Companion ${if (vendingOk) "✓" else "✗"}"
-
-        val modeLabel = if (SandboxBridge.BCORE_ACTIVE) "Active" else "Starter (:Bcore commented)"
-        statusText.text = "Sandbox: $modeLabel  •  Apps: ${allApps.size}  •  Auto-Freeze: ${
-            if (SandboxPrefs.isAutoFreezeEnabled(this)) "ON" else "OFF"
-        }"
-        applyFilter(searchBox.text?.toString().orEmpty())
-    }
-
-    private fun applyFilter(query: String) {
-        val q = query.trim().lowercase()
-        val filtered = if (q.isEmpty()) allApps else allApps.filter {
-            it.label.lowercase().contains(q) || it.packageName.lowercase().contains(q)
+    private fun launchByPackage(pkg: String, failureMessage: String) {
+        lifecycleScope.launch {
+            val ok = withContext(Dispatchers.IO) { SandboxBridge.launchApp(pkg) }
+            if (!ok) toast(failureMessage)
         }
-        adapter.submitList(filtered)
     }
+
+    private fun toast(msg: String, long: Boolean = false) {
+        Toast.makeText(this, msg, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
+    }
+
+    // ---------------------------------------------------------------- list loading / filtering
+
+    /**
+     * Loads the app list once (labels only; icons are lazy) and derives everything else from it.
+     * Previously this called the bridge three times per refresh and loaded every icon each time.
+     * A newer refresh cancels an older in-flight one so stale results can't overwrite fresh ones.
+     */
+    private fun refreshInstalledApps(autoFreeze: Boolean = false) {
+        refreshJob?.cancel()
+        refreshJob = lifecycleScope.launch {
+            val apps = withContext(Dispatchers.IO) {
+                if (autoFreeze) SandboxBridge.autoFreezeBackgroundApps(this@MainActivity, null)
+                SandboxBridge.getInstalledApps(this@MainActivity)
+            }
+            allApps = apps
+
+            val names = apps.mapTo(HashSet()) { it.packageName }
+            if (names != knownPackages) {
+                knownPackages = names
+                adapter.invalidateIcons() // installs/uninstalls can change icons
+            }
+
+            val gmsOk = SandboxBridge.PKG_MICROG_GMS in names
+            val vendingOk = SandboxBridge.PKG_MICROG_VENDING in names
+            microgCardText.text =
+                "microG: GmsCore ${if (gmsOk) "✓" else "✗"}  •  Companion ${if (vendingOk) "✓" else "✗"}"
+
+            val modeLabel = if (SandboxBridge.BCORE_ACTIVE) "Active" else "Starter (:Bcore commented)"
+            val freeze = if (SandboxPrefs.isAutoFreezeEnabled(this@MainActivity)) "ON" else "OFF"
+            statusText.text = "Sandbox: $modeLabel  •  Apps: ${apps.size}  •  Auto-Freeze: $freeze"
+            applyFilter()
+        }
+    }
+
+    private fun applyFilter() {
+        val q = Validation.normalizeQuery(searchBox.text?.toString().orEmpty())
+        val filtered = if (q.isEmpty()) allApps else allApps.filter { Validation.matches(it.searchKey, q) }
+        adapter.submitList(filtered)
+        updateEmptyText()
+    }
+
+    private fun updateEmptyText() {
+        val q = searchBox.text?.toString()?.trim().orEmpty()
+        emptyText.text = if (q.isNotEmpty() && allApps.isNotEmpty()) {
+            "No sandboxed apps match \"$q\"."
+        } else {
+            "No sandboxed apps installed yet.\nTap 'Import APK' for .apk / .apks / .xapk / .apkm bundles\nor 'Clone App' to copy an existing device app."
+        }
+    }
+
+    // ---------------------------------------------------------------- import / clone / freeze
 
     private fun importApkOrBundle(uri: Uri) {
+        if (importing) {
+            toast("An import is already running.")
+            return
+        }
+        importing = true
         statusText.text = "Processing APK / split bundle..."
         lifecycleScope.launch {
-            val message = withContext(Dispatchers.IO) {
-                var tempDir: java.io.File? = null
-                try {
-                    val (dir, apks) = SplitApkExtractor.extractToTemp(this@MainActivity, uri)
-                    tempDir = dir
-                    if (apks.size == 1) {
-                        SandboxBridge.installApkFile(this@MainActivity, apks.first())
-                    } else {
-                        SandboxBridge.installSplitApks(this@MainActivity, apks)
+            try {
+                val message = withContext(Dispatchers.IO) {
+                    var result: ExtractResult? = null
+                    try {
+                        result = SplitApkExtractor.extractToTemp(this@MainActivity, uri)
+                        when (result.apks.size) {
+                            0 -> "No APK files found in the selected file."
+                            1 -> SandboxBridge.installApkFile(this@MainActivity, result.apks.first())
+                            else -> SandboxBridge.installSplitApks(this@MainActivity, result.apks)
+                        }
+                    } catch (e: Exception) {
+                        "Import error: ${e.message ?: e.javaClass.simpleName}"
+                    } finally {
+                        result?.tempDir?.deleteRecursively()
                     }
-                } catch (e: Exception) {
-                    "Import error: ${e.message}"
-                } finally {
-                    tempDir?.deleteRecursively()
                 }
+                statusText.text = message
+                toast(message, long = true)
+                refreshInstalledApps()
+            } finally {
+                importing = false
             }
-            statusText.text = message
-            Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
-            refreshInstalledApps()
         }
     }
 
     private fun showCloneDialog() {
-        val pm = packageManager
-        val userApps = pm.getInstalledApplications(0)
-            .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 && it.packageName != packageName }
-            .sortedBy { it.loadLabel(pm).toString().lowercase() }
-
-        if (userApps.isEmpty()) {
-            Toast.makeText(this, "No user-installed apps found to clone.", Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        val labels = userApps.map { "${it.loadLabel(pm)}\n${it.packageName}" }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("Clone Existing Device App")
-            .setItems(labels) { _, which ->
-                val pkg = userApps[which].packageName
-                val msg = SandboxBridge.cloneInstalledApp(pkg)
-                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-                refreshInstalledApps()
+        lifecycleScope.launch {
+            // Resolve each label once, off the main thread (it was previously resolved twice per
+            // app, including inside the sort comparator, on the UI thread).
+            val entries = withContext(Dispatchers.IO) {
+                val pm = packageManager
+                pm.getInstalledApplications(0)
+                    .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 && it.packageName != packageName }
+                    .map { it.packageName to it.loadLabel(pm).toString() }
+                    .sortedBy { it.second.lowercase() }
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+
+            if (entries.isEmpty()) {
+                toast("No user-installed apps found to clone.")
+                return@launch
+            }
+
+            val labels = entries.map { "${it.second}\n${it.first}" }.toTypedArray()
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("Clone Existing Device App")
+                .setItems(labels) { _, which ->
+                    val pkg = entries[which].first
+                    lifecycleScope.launch {
+                        val msg = withContext(Dispatchers.IO) { SandboxBridge.cloneInstalledApp(pkg) }
+                        toast(msg)
+                        refreshInstalledApps()
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
     }
 
     private fun freezeAllApps() {
-        val whitelist = SandboxPrefs.getFreezeWhitelist(this)
-        var count = 0
-        allApps.forEach { app ->
-            if (!whitelist.contains(app.packageName)) {
-                SandboxBridge.stopApp(app.packageName)
-                count++
+        val packages = allApps.map { it.packageName }
+        lifecycleScope.launch {
+            val count = withContext(Dispatchers.IO) {
+                SandboxBridge.stopAll(packages, SandboxPrefs.getFreezeWhitelist(this@MainActivity))
             }
+            toast("Froze $count app(s) (whitelist preserved).")
         }
-        Toast.makeText(this, "Froze $count app(s) (whitelist preserved).", Toast.LENGTH_SHORT).show()
     }
 
     private fun launchVirtualApp(item: VirtualAppInfo) {
-        if (!SandboxBridge.launchApp(item.packageName)) {
-            Toast.makeText(this, "Would launch ${item.packageName}", Toast.LENGTH_SHORT).show()
-        }
+        launchByPackage(item.packageName, "Would launch ${item.packageName}")
     }
+
+    // ---------------------------------------------------------------- per-app options
 
     private fun showAppOptionsDialog(item: VirtualAppInfo) {
         val whitelisted = SandboxPrefs.getFreezeWhitelist(this).contains(item.packageName)
@@ -298,29 +379,21 @@ class MainActivity : AppCompatActivity() {
             .setTitle(item.label)
             .setItems(options) { _, which ->
                 when (which) {
-                    0 -> {
-                        SandboxBridge.stopApp(item.packageName)
-                        Toast.makeText(this, "Froze ${item.label}", Toast.LENGTH_SHORT).show()
+                    0 -> lifecycleScope.launch {
+                        withContext(Dispatchers.IO) { SandboxBridge.stopApp(item.packageName) }
+                        toast("Froze ${item.label}")
                     }
-                    1 -> Toast.makeText(
-                        this,
-                        SandboxBridge.clearCache(this, item.packageName),
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    2 -> Toast.makeText(
-                        this,
-                        SandboxBridge.clearData(item.packageName),
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    1 -> lifecycleScope.launch {
+                        toast(withContext(Dispatchers.IO) {
+                            SandboxBridge.clearCache(this@MainActivity, item.packageName)
+                        })
+                    }
+                    2 -> confirmClearData(item)
                     3 -> pinShortcut(item)
                     4 -> showSpoofDialog(item)
                     5 -> {
                         val added = SandboxPrefs.toggleFreezeWhitelist(this, item.packageName)
-                        Toast.makeText(
-                            this,
-                            if (added) "Whitelisted ${item.label}" else "Removed ${item.label} from whitelist",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        toast(if (added) "Whitelisted ${item.label}" else "Removed ${item.label} from whitelist")
                     }
                     6 -> confirmUninstall(item)
                 }
@@ -328,44 +401,96 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun confirmClearData(item: VirtualAppInfo) {
+        AlertDialog.Builder(this)
+            .setTitle("Clear data for ${item.label}?")
+            .setMessage("This permanently deletes the app's data inside TinyBox (accounts, settings, files).")
+            .setPositiveButton("Clear Data") { _, _ ->
+                lifecycleScope.launch {
+                    toast(withContext(Dispatchers.IO) { SandboxBridge.clearData(item.packageName) })
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun pinShortcut(item: VirtualAppInfo) {
         if (!ShortcutManagerCompat.isRequestPinShortcutSupported(this)) {
-            Toast.makeText(this, "Launcher does not support pinned shortcuts.", Toast.LENGTH_SHORT).show()
+            toast("Launcher does not support pinned shortcuts.")
             return
         }
-        val launchIntent = Intent(this, MainActivity::class.java).apply {
-            action = Intent.ACTION_VIEW
-            putExtra("launch_pkg", item.packageName)
+        lifecycleScope.launch {
+            // Use the app's real icon when available (falls back to the generic one).
+            val bitmap = withContext(Dispatchers.IO) {
+                runCatching { SandboxBridge.loadIcon(this@MainActivity, item.packageName)?.toBitmap(dp(48), dp(48)) }
+                    .getOrNull()
+            }
+            val icon = if (bitmap != null) {
+                IconCompat.createWithBitmap(bitmap)
+            } else {
+                IconCompat.createWithResource(this@MainActivity, android.R.drawable.sym_def_app_icon)
+            }
+            val launchIntent = Intent(this@MainActivity, MainActivity::class.java).apply {
+                action = Intent.ACTION_VIEW
+                putExtra(EXTRA_LAUNCH_PKG, item.packageName)
+            }
+            val shortcut = ShortcutInfoCompat.Builder(this@MainActivity, "tinybox_${item.packageName}")
+                .setShortLabel(item.label)
+                .setLongLabel(item.label)
+                .setIcon(icon)
+                .setIntent(launchIntent)
+                .build()
+            ShortcutManagerCompat.requestPinShortcut(this@MainActivity, shortcut, null)
         }
-        val shortcut = ShortcutInfoCompat.Builder(this, "tinybox_${item.packageName}")
-            .setShortLabel(item.label)
-            .setLongLabel(item.label)
-            .setIcon(IconCompat.createWithResource(this, android.R.drawable.sym_def_app_icon))
-            .setIntent(launchIntent)
-            .build()
-        ShortcutManagerCompat.requestPinShortcut(this, shortcut, null)
+    }
+
+    // ---------------------------------------------------------------- forms
+
+    /**
+     * Shows [view] in a Save/Cancel dialog. [onSave] returns true to close, or false to keep the
+     * dialog open (after flagging the bad field) instead of silently discarding what was typed.
+     */
+    private fun showFormDialog(title: String, view: View, onSave: () -> Boolean) {
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(view)
+            .setPositiveButton("Save", null) // real handler below so we can veto the dismiss
+            .setNegativeButton("Cancel", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                if (onSave()) dialog.dismiss()
+            }
+        }
+        dialog.show()
+    }
+
+    private fun formLayout() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(20), dp(12), dp(20), dp(4))
     }
 
     private fun showSpoofDialog(item: VirtualAppInfo) {
         val current = SandboxPrefs.getSpoofProfile(this, item.packageName)
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(40, 24, 40, 8)
-        }
+        val layout = formLayout()
         val enableBox = CheckBox(this).apply {
             text = "Enable per-app spoofing"
             isChecked = current.enabled
         }
         val mfgInput = EditText(this).apply {
             hint = "Manufacturer (e.g., Google)"
+            setSingleLine(true)
             setText(current.manufacturer)
         }
         val modelInput = EditText(this).apply {
             hint = "Model (e.g., Pixel 6)"
+            setSingleLine(true)
             setText(current.model)
         }
         val aidInput = EditText(this).apply {
-            hint = "Custom Android ID (optional)"
+            hint = "Custom Android ID (16 hex chars, optional)"
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             setText(current.androidId)
         }
         layout.addView(enableBox)
@@ -373,10 +498,12 @@ class MainActivity : AppCompatActivity() {
         layout.addView(modelInput)
         layout.addView(aidInput)
 
-        AlertDialog.Builder(this)
-            .setTitle("Device Spoof: ${item.label}")
-            .setView(layout)
-            .setPositiveButton("Save") { _, _ ->
+        showFormDialog("Device Spoof: ${item.label}", layout) {
+            val androidId = Validation.normalizeAndroidId(aidInput.text.toString())
+            if (androidId == null) {
+                aidInput.error = "Must be exactly 16 hex characters (0-9, a-f)"
+                false
+            } else {
                 SandboxPrefs.saveSpoofProfile(
                     this,
                     item.packageName,
@@ -384,20 +511,20 @@ class MainActivity : AppCompatActivity() {
                         enabled = enableBox.isChecked,
                         manufacturer = mfgInput.text.toString().trim(),
                         model = modelInput.text.toString().trim(),
-                        androidId = aidInput.text.toString().trim()
+                        androidId = androidId
                     )
                 )
-                Toast.makeText(this, "Spoof profile saved for ${item.label}", Toast.LENGTH_SHORT).show()
+                toast("Spoof profile saved for ${item.label}")
+                true
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+        }
     }
 
     private fun showAutoFreezeDialog() {
         val box = CheckBox(this).apply {
             text = "Auto-freeze background sandbox apps on exit"
             isChecked = SandboxPrefs.isAutoFreezeEnabled(this@MainActivity)
-            setPadding(40, 32, 40, 16)
+            setPadding(dp(20), dp(16), dp(20), dp(8))
         }
         AlertDialog.Builder(this)
             .setTitle("Auto-Freeze Settings")
@@ -413,37 +540,42 @@ class MainActivity : AppCompatActivity() {
 
     private fun showMockGpsDialog() {
         val current = SandboxPrefs.getMockLocation(this)
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(40, 24, 40, 8)
-        }
+        val layout = formLayout()
         val enableBox = CheckBox(this).apply {
             text = "Enable Virtual Location (Mock GPS)"
             isChecked = current.enabled
         }
+        val decimal = InputType.TYPE_CLASS_NUMBER or
+            InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
         val latInput = EditText(this).apply {
-            hint = "Latitude"
+            hint = "Latitude (-90 to 90)"
+            inputType = decimal
             setText(current.latitude.toString())
         }
         val lngInput = EditText(this).apply {
-            hint = "Longitude"
+            hint = "Longitude (-180 to 180)"
+            inputType = decimal
             setText(current.longitude.toString())
         }
         layout.addView(enableBox)
         layout.addView(latInput)
         layout.addView(lngInput)
 
-        AlertDialog.Builder(this)
-            .setTitle("Virtual Location")
-            .setView(layout)
-            .setPositiveButton("Save") { _, _ ->
-                val lat = latInput.text.toString().toDoubleOrNull() ?: current.latitude
-                val lng = lngInput.text.toString().toDoubleOrNull() ?: current.longitude
+        showFormDialog("Virtual Location", layout) {
+            // Previously an invalid value silently fell back to the old coordinate, and an
+            // out-of-range one (e.g. latitude 200) was saved as-is.
+            val lat = Validation.parseLatitude(latInput.text.toString())
+            val lng = Validation.parseLongitude(lngInput.text.toString())
+            if (lat == null) latInput.error = "Enter a number from -90 to 90"
+            if (lng == null) lngInput.error = "Enter a number from -180 to 180"
+            if (lat == null || lng == null) {
+                false
+            } else {
                 SandboxPrefs.saveMockLocation(this, MockLocationConfig(enableBox.isChecked, lat, lng))
-                Toast.makeText(this, "Mock GPS saved ($lat, $lng)", Toast.LENGTH_SHORT).show()
+                toast("Mock GPS saved ($lat, $lng)")
+                true
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+        }
     }
 
     private fun confirmUninstall(item: VirtualAppInfo) {
@@ -451,8 +583,10 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Uninstall ${item.label}?")
             .setMessage("Remove ${item.packageName} from TinyBox?")
             .setPositiveButton("Uninstall") { _, _ ->
-                SandboxBridge.uninstallApp(item.packageName)
-                refreshInstalledApps()
+                lifecycleScope.launch {
+                    withContext(Dispatchers.IO) { SandboxBridge.uninstallApp(this@MainActivity, item.packageName) }
+                    refreshInstalledApps()
+                }
             }
             .setNegativeButton("Cancel", null)
             .show()

@@ -1,18 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!--
+        These permissions are held by the HOST: sandboxed apps are checked against the host's grants,
+        so INTERNET / location / WAKE_LOCK / FOREGROUND_SERVICE / INSTALL_SHORTCUT are kept even
+        though TinyBox's own UI doesn't use them. (QUERY_ALL_PACKAGES was dropped: it has no effect
+        at targetSdk 28, where package visibility filtering doesn't apply.)
+    -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <uses-permission android:name="com.android.launcher.permission.INSTALL_SHORTCUT" />
 
     <application
         android:name=".App"
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="TinyBox"
         android:supportsRtl="true"
         android:theme="@style/Theme.AppCompat.DayNight.DarkActionBar">
@@ -31,6 +38,8 @@
         <activity
             android:name=".ShareBridgeActivity"
             android:exported="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
             android:label="Send to TinyBox"
             android:theme="@style/Theme.AppCompat.DayNight.Dialog">
             <intent-filter>

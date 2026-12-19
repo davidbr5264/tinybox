@@ -13,8 +13,13 @@ android {
         // Intentionally kept at 28 for maximum compatibility with Android 10 (EMUI 10.1)
         // hidden-API behavior inside Bcore virtualization hooks.
         targetSdk = 28
-        versionCode = 1
-        versionName = "0.1.0"
+        // CI sets these so every build/tag is distinguishable and upgradable; local builds use the defaults.
+        versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+        versionName = if (System.getenv("GITHUB_REF_TYPE") == "tag") {
+            System.getenv("GITHUB_REF_NAME")?.removePrefix("v") ?: "0.1.0"
+        } else {
+            "0.1.0"
+        }
 
         ndk {
             // Keep APK lean for Huawei Y6p (64-bit ARM). Add "armeabi-v7a" only if needed.
@@ -36,7 +41,9 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // R8 shrinks code + resources. Bcore reflection hooks are protected in proguard-rules.pro.
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -62,6 +69,11 @@ android {
         disable += "ExpiredTargetSdkVersion"
     }
 
+    packaging {
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
 }
 
 dependencies {
@@ -69,6 +81,8 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    testImplementation("junit:junit:4.13.2")
 
     // Uncomment once you add the Bcore module directory from a BlackBox fork:
     // implementation(project(":Bcore"))

@@ -9,9 +9,24 @@ on:
 permissions:
   contents: write
 
+# A newer push to the same ref supersedes an in-flight build.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    # Job-level env so `if:` conditions below can see it. A step's own `env:` is NOT visible to
+    # that same step's `if:`, which previously made the keystore step always skip, so releases
+    # were silently signed with a throwaway debug key (a new key every run => no in-place upgrades).
+    env:
+      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
 
     steps:
       - name: Checkout repository
@@ -23,7 +38,9 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      # Only needed once the Bcore module (C++ hooks) is added; skip the download otherwise.
       - name: Set up Android NDK (required for Bcore C++ hooks)
+        if: ${{ hashFiles('Bcore/**') != '' }}
         uses: nttld/setup-ndk@v1
         id: setup-ndk
         with:
@@ -34,20 +51,22 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
+      - name: Run unit tests
+        run: gradle testDebugUnitTest --no-daemon
+
       - name: Decode Keystore
         if: ${{ env.KEYSTORE_BASE64 != '' }}
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
           echo "$KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/release.jks"
-          echo "KEYSTORE_PATH=${{ runner.temp }}/release.jks" >> $GITHUB_ENV
+          echo "KEYSTORE_PATH=${{ runner.temp }}/release.jks" >> "$GITHUB_ENV"
+
+      - name: Warn when signing with the debug key
+        if: ${{ env.KEYSTORE_BASE64 == '' }}
+        run: echo "::warning::No KEYSTORE_BASE64 secret set. The APK is signed with a throwaway debug key and cannot be installed over a previous build."
 
       - name: Build Release APK
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleRelease --no-daemon
 
       - name: Rename Release APK

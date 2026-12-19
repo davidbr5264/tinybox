@@ -10,6 +10,9 @@ class App : Application() {
 
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
+        // Install first: Bcore's attach hooks are the most likely startup crash, and a crash
+        // there would otherwise never be recorded for the Diagnostic Log Viewer.
+        CrashLogger.install(base)
         // Uncomment once :Bcore is added:
         /*
         BlackBoxCore.get().doAttachBaseContext(base, object : ClientConfiguration() {
@@ -23,7 +26,6 @@ class App : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        CrashLogger.install(this)
         // Uncomment once :Bcore is added:
         // BlackBoxCore.get().doCreate()
     }

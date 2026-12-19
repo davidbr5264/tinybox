@@ -23,6 +23,9 @@ object SandboxPrefs {
     private const val KEY_MOCK_LAT = "mock_gps_lat"
     private const val KEY_MOCK_LNG = "mock_gps_lng"
 
+    /** microG packages stay alive through auto-freeze unless the person removes them. */
+    private val DEFAULT_WHITELIST = setOf("com.google.android.gms", "com.android.vending")
+
     private fun sp(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     fun isAutoFreezeEnabled(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_AUTO_FREEZE, false)
@@ -31,8 +34,7 @@ object SandboxPrefs {
     }
 
     fun getFreezeWhitelist(ctx: Context): Set<String> =
-        sp(ctx).getStringSet(KEY_WHITELIST, setOf("com.google.android.gms", "com.android.vending"))
-            ?: emptySet()
+        sp(ctx).getStringSet(KEY_WHITELIST, DEFAULT_WHITELIST) ?: emptySet()
 
     fun toggleFreezeWhitelist(ctx: Context, pkg: String): Boolean {
         val current = getFreezeWhitelist(ctx).toMutableSet()
@@ -62,6 +64,24 @@ object SandboxPrefs {
             .putString("spoof_model_$pkg", profile.model)
             .putString("spoof_aid_$pkg", profile.androidId)
             .apply()
+    }
+
+    /**
+     * Removes everything stored for an uninstalled app: its spoof profile and its whitelist
+     * entry. The default microG whitelist entries are kept so a reinstall behaves as before.
+     */
+    fun clearAppPrefs(ctx: Context, pkg: String) {
+        val p = sp(ctx)
+        val editor = p.edit()
+            .remove("spoof_en_$pkg")
+            .remove("spoof_mfg_$pkg")
+            .remove("spoof_model_$pkg")
+            .remove("spoof_aid_$pkg")
+        if (pkg !in DEFAULT_WHITELIST && p.contains(KEY_WHITELIST)) {
+            val current = getFreezeWhitelist(ctx)
+            if (pkg in current) editor.putStringSet(KEY_WHITELIST, current - pkg)
+        }
+        editor.apply()
     }
 
     fun getMockLocation(ctx: Context): MockLocationConfig {
