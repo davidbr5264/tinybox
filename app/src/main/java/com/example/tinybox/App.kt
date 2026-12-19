@@ -26,6 +26,7 @@ class App : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        SandboxPrefs.warmUp(this)
         // Uncomment once :Bcore is added:
         // BlackBoxCore.get().doCreate()
     }

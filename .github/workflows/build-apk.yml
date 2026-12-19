@@ -51,8 +51,22 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
-      - name: Run unit tests
-        run: gradle testDebugUnitTest --no-daemon
+      # Bundles microG into the APK. Set repository *variables* (Settings > Variables):
+      #   MICROG_GMS_TAG       pin a GmsCore release for reproducible builds (default: latest)
+      #   MICROG_CERT_SHA256   pin microG's signing certificate (recommended)
+      #   MICROG_REQUIRED=true fail the build instead of shipping without microG
+      - name: Fetch microG
+        id: microg
+        continue-on-error: ${{ vars.MICROG_REQUIRED != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MICROG_GMS_TAG: ${{ vars.MICROG_GMS_TAG }}
+          MICROG_CERT_SHA256: ${{ vars.MICROG_CERT_SHA256 }}
+        run: bash scripts/fetch-microg.sh
+
+      - name: Warn when building without microG
+        if: ${{ steps.microg.outcome == 'failure' }}
+        run: echo "::warning::microG could not be fetched; this APK ships without it (set MICROG_REQUIRED=true to fail instead)."
 
       - name: Decode Keystore
         if: ${{ env.KEYSTORE_BASE64 != '' }}
@@ -64,10 +78,12 @@ jobs:
         if: ${{ env.KEYSTORE_BASE64 == '' }}
         run: echo "::warning::No KEYSTORE_BASE64 secret set. The APK is signed with a throwaway debug key and cannot be installed over a previous build."
 
-      - name: Build Release APK
+      # One Gradle invocation instead of two: configuration + JVM start-up are paid once, and a
+      # failing unit test still stops the build before the APK is published.
+      - name: Test and build release APK
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
-        run: gradle assembleRelease --no-daemon
+        run: gradle testDebugUnitTest assembleRelease --no-daemon
 
       - name: Rename Release APK
         run: |

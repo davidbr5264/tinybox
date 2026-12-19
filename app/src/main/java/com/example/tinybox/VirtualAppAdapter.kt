@@ -20,7 +20,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * @param scope        scope that owns icon-loading jobs (use the activity's lifecycleScope)
- * @param iconLoader   blocking icon fetch; invoked on Dispatchers.IO
+ * @param iconLoader   blocking icon fetch; invoked on a small, bounded IO pool
  */
 class VirtualAppAdapter(
     private val context: Context,
@@ -29,6 +29,13 @@ class VirtualAppAdapter(
 ) : BaseAdapter() {
 
     private var items: List<VirtualAppInfo> = emptyList()
+
+    /**
+     * A fling can bind dozens of rows in a moment. Plain Dispatchers.IO would run that many
+     * icon loads at once (each one binder/IPC under Bcore); two at a time keeps a low-RAM,
+     * low-core phone responsive and the cancelled ones for scrolled-past rows never start.
+     */
+    private val iconDispatcher = Dispatchers.IO.limitedParallelism(2)
 
     private val density = context.resources.displayMetrics.density
     private fun dp(v: Int) = (v * density).toInt()
@@ -120,7 +127,7 @@ class VirtualAppAdapter(
         if (pkg in noIcon) return
 
         holder.iconJob = scope.launch {
-            val bmp = withContext(Dispatchers.IO) {
+            val bmp = withContext(iconDispatcher) {
                 runCatching { iconLoader(pkg)?.toBitmap(iconPx, iconPx) }.getOrNull()
             }
             if (bmp != null) {

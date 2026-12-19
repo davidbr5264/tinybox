@@ -6,6 +6,7 @@ import android.content.pm.ApplicationInfo
 import android.graphics.drawable.Drawable
 import java.io.File
 // Uncomment once :Bcore is added:
+// import androidx.core.content.pm.PackageInfoCompat
 // import top.niunaijun.blackbox.BlackBoxCore
 
 /**
@@ -14,7 +15,9 @@ import java.io.File
  */
 data class VirtualAppInfo(
     val label: String,
-    val packageName: String
+    val packageName: String,
+    /** Comes with the same query as the label, so microG status needs no extra IPC. */
+    val versionCode: Long = 0L
 ) {
     /** Pre-lowercased so list filtering doesn't allocate per row per keystroke. */
     val searchKey: String = Validation.searchKey(label, packageName)
@@ -28,11 +31,24 @@ data class VirtualAppInfo(
  */
 object SandboxBridge {
     const val USER_ID = 0
-    const val PKG_MICROG_GMS = "com.google.android.gms"
-    const val PKG_MICROG_VENDING = "com.android.vending"
+    const val PKG_MICROG_GMS = MicroGPlan.PKG_GMS
+    const val PKG_MICROG_VENDING = MicroGPlan.PKG_VENDING
 
     /** True once you uncomment :Bcore calls below. */
     const val BCORE_ACTIVE = false
+
+    /**
+     * microG's GmsCore needs the OS to let it present Google's package signature to apps that ask
+     * (the FAKE_PACKAGE_SIGNATURE permission on a ROM). Inside a virtual-app engine that means the
+     * engine's virtual PackageManager must answer getPackageInfo(GET_SIGNATURES) for
+     * com.google.android.gms with Google's signature when the caller is a sandboxed app. Stock
+     * BlackBox forks do not do this. Flip this to true only after adding that hook to :Bcore;
+     * the microG card shows a warning while it is false.
+     */
+    const val SIGNATURE_SPOOFING = false
+
+    /** Outcome of installing one APK into the sandbox. */
+    data class InstallOutcome(val success: Boolean, val packageName: String?, val message: String)
 
     /**
      * ApplicationInfo cache filled by [getInstalledApps], so [loadIcon] doesn't have to re-query
@@ -50,14 +66,17 @@ object SandboxBridge {
 
     /** Labels only (sorted). Icons are fetched lazily with [loadIcon]. */
     fun getInstalledApps(ctx: Context): List<VirtualAppInfo> {
-        // Uncomment once :Bcore is added:
+        // Uncomment once :Bcore is added. One query returns label source + version together.
+        // (Adjust to your fork: some expose getInstalledPackages(flags, userId), others only
+        // getInstalledApplications.)
         /*
         val pm = BlackBoxCore.get().bPackageManager
-        val infos = BlackBoxCore.get().getInstalledApplications(0, USER_ID)
-        infoCache = infos.associateBy { it.packageName }
-        return infos.map { info ->
-            val label = runCatching { info.loadLabel(pm).toString() }.getOrDefault(info.packageName)
-            VirtualAppInfo(label, info.packageName)
+        val pkgs = BlackBoxCore.get().getInstalledPackages(0, USER_ID)
+        infoCache = pkgs.mapNotNull { it.applicationInfo }.associateBy { it.packageName }
+        return pkgs.mapNotNull { p ->
+            val ai = p.applicationInfo ?: return@mapNotNull null
+            val label = runCatching { ai.loadLabel(pm).toString() }.getOrDefault(p.packageName)
+            VirtualAppInfo(label, p.packageName, PackageInfoCompat.getLongVersionCode(p))
         }.sortedBy { it.label.lowercase() }
         */
         infoCache = emptyMap()
@@ -73,12 +92,21 @@ object SandboxBridge {
     }
 
     fun installApkFile(ctx: Context, apkFile: File): String {
+        if (!BCORE_ACTIVE) {
+            return "Copied ${apkFile.name} (${apkFile.length() / 1024} KB). Uncomment :Bcore to install."
+        }
+        return installApkFileResult(ctx, apkFile).message
+    }
+
+    /** Structured variant used by [MicroGManager], which needs to know whether each step worked. */
+    fun installApkFileResult(ctx: Context, apkFile: File): InstallOutcome {
         // Uncomment once :Bcore is added:
         /*
         val res = BlackBoxCore.get().installPackageAsUser(apkFile, USER_ID)
-        return if (res.success) "Installed: ${res.packageName}" else "Install failed: ${res.msg}"
+        return if (res.success) InstallOutcome(true, res.packageName, "Installed: ${res.packageName}")
+               else InstallOutcome(false, null, "Install failed: ${res.msg}")
         */
-        return "Copied ${apkFile.name} (${apkFile.length() / 1024} KB). Uncomment :Bcore to install."
+        return InstallOutcome(false, null, "Sandbox engine (:Bcore) is not active.")
     }
 
     /** [apkFiles] must be ordered base-first (see [SplitApkExtractor]). */

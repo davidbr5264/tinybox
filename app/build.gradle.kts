@@ -21,6 +21,10 @@ android {
             "0.1.0"
         }
 
+        // The UI is English-only; drop the translations that AppCompat and friends ship.
+        // (resourceConfigurations is the long-standing API; it works on every AGP 8.x.)
+        resourceConfigurations += listOf("en")
+
         ndk {
             // Keep APK lean for Huawei Y6p (64-bit ARM). Add "armeabi-v7a" only if needed.
             abiFilters += listOf("arm64-v8a")
@@ -67,6 +71,12 @@ android {
 
     lint {
         disable += "ExpiredTargetSdkVersion"
+    }
+
+    // The bundled microG APKs are already compressed. Storing them as-is skips a pointless second
+    // deflate at build time and lets the installer stream them straight out of the APK.
+    androidResources {
+        noCompress += "apk"
     }
 
     packaging {

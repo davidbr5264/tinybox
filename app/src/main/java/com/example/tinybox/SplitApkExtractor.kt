@@ -1,7 +1,9 @@
 package com.example.tinybox
 
 import android.content.Context
+import android.content.res.Resources
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import java.io.File
 import java.io.IOException
@@ -20,6 +22,30 @@ object SplitApkExtractor {
     private const val STALE_AFTER_MS = 60L * 60 * 1000
 
     private data class Meta(val name: String, val size: Long)
+
+    /** ABIs the device supports, in the spelling split file names use ("arm64_v8a"). */
+    private fun deviceAbiTokens(): Set<String> =
+        Build.SUPPORTED_ABIS.mapTo(HashSet()) { Validation.abiToken(it) }
+
+    /**
+     * Languages the device is set to, plus English. Java still reports a few legacy codes
+     * (in/iw/ji) where bundletool uses the current ones (id/he/yi), so both are included.
+     */
+    private fun deviceLanguages(): Set<String> {
+        val out = HashSet<String>()
+        out.add("en")
+        val locales = Resources.getSystem().configuration.locales
+        for (i in 0 until locales.size()) {
+            val lang = locales[i].language
+            out.add(lang)
+            when (lang) {
+                "in" -> out.add("id")
+                "iw" -> out.add("he")
+                "ji" -> out.add("yi")
+            }
+        }
+        return out
+    }
 
     private fun queryMeta(ctx: Context, uri: Uri): Meta {
         var name: String? = null
@@ -116,6 +142,10 @@ object SplitApkExtractor {
     private fun extractBundle(ctx: Context, uri: Uri, tempDir: File): List<File> {
         val out = mutableListOf<File>()
         val taken = HashSet<String>()
+        // Splits for other CPUs / languages can't be used here; skipping them while streaming costs
+        // nothing and saves writing (and later installing) tens of MB on a small-storage phone.
+        val abis = deviceAbiTokens()
+        val languages = deviceLanguages()
         val input = ctx.contentResolver.openInputStream(uri)
             ?: throw IOException("Cannot open the selected file.")
         input.use { raw ->
@@ -125,7 +155,9 @@ object SplitApkExtractor {
                 while (entry != null) {
                     if (++seen > MAX_ENTRIES) throw IOException("Bundle has too many entries.")
                     val entryName = entry.name
-                    if (!entry.isDirectory && entryName.lowercase().endsWith(".apk")) {
+                    if (!entry.isDirectory && entryName.lowercase().endsWith(".apk") &&
+                        Validation.shouldKeepSplit(entryName, abis, languages)
+                    ) {
                         // File(...).name strips any directories ("../" included): no zip-slip.
                         // Different folders may hold same-named APKs, so de-duplicate rather than overwrite.
                         val safeName = Validation.uniqueName(taken, File(entryName).name)

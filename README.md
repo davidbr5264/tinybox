@@ -5,7 +5,8 @@ Minimal Kotlin host app designed for Huawei Y6p (Android 10 / EMUI 10.1) using *
 ## Included Features
 - **Split APK Bundle Installer** (`.apk`, `.apks`, `.xapk`, `.apkm`, `.zip`) via `SplitApkExtractor`
 - **Clone Existing Device Apps** picker
-- **microG Quick Status Card** (checks `com.google.android.gms` and `com.android.vending` + quick Open button)
+- **Bundled microG** — GmsCore + companion ship inside the APK and install into the sandbox from the
+  app itself (first-run offer, one-tap Set up / Update / Repair on the status card). See below.
 - **One-Tap Freeze All & Per-App Force Stop**
 - **Auto-Freeze on Exit** with per-app whitelist (microG whitelisted by default)
 - **Per-App Clear Cache & Clear Data**
@@ -19,6 +20,29 @@ Minimal Kotlin host app designed for Huawei Y6p (Android 10 / EMUI 10.1) using *
 ## Wiring in the `Bcore` Engine
 1. Copy the `Bcore/` module directory from an open-source BlackBox fork into the repo root.
 2. Uncomment `:Bcore` in `settings.gradle.kts`, `app/build.gradle.kts`, `App.kt`, and `SandboxBridge.kt` (and flip `BCORE_ACTIVE = true`).
+
+## microG built into the app
+CI downloads the microG APKs at build time (`scripts/fetch-microg.sh`) into
+`app/src/main/assets/microg/` together with a `manifest.txt` (SHA-256, size, package, versionCode).
+Nothing binary is committed; the folder is git-ignored.
+
+At runtime `MicroGManager` streams each APK out of the assets in one pass while hashing it, checks the
+hash and the package identity against the manifest, and hands it to `SandboxBridge`. GmsCore goes in
+before the companion; it never downgrades; "Repair" (long-press the card) reinstalls without touching
+app data. The status card has five states: not bundled / not set up / partial / update available / ready,
+and TinyBox offers setup once per bundled microG version, not on every launch.
+
+Repository **variables** for the CI step: `MICROG_GMS_TAG` (pin a release; default latest),
+`MICROG_CERT_SHA256` (fail the build unless every APK is signed by microG's certificate; strongly
+recommended), `MICROG_REQUIRED=true` (fail instead of building without microG). Locally, run
+`GH_TOKEN=… scripts/fetch-microg.sh` with `gh` and the Android SDK build-tools installed.
+
+**Two things this does not solve (they live in `:Bcore`, not here):**
+1. *Signature spoofing.* microG only works for other apps if the engine's virtual PackageManager
+   reports Google's signature for `com.google.android.gms` to sandboxed callers. Stock BlackBox forks
+   don't. `SandboxBridge.SIGNATURE_SPOOFING` is `false` until you add that hook, and the card says so.
+2. *Split installs.* `installSplitApks` calls `installPackageAsUser` once per split, which treats each
+   as a separate package. Unless your fork installs real split sets, merge splits into one APK first.
 
 ## Release signing (important for updates)
 CI signs the release APK with your keystore if these repository secrets exist: `KEYSTORE_BASE64`
@@ -37,10 +61,20 @@ CI also sets `versionCode` from the run number and `versionName` from the `v*` t
   file extension, checks free space, caps entry count, and sweeps stale temp folders.
 - **Validated input** for mock GPS (range-checked, decimal comma accepted) and Android ID (16 hex chars);
   the dialog stays open on bad input instead of silently discarding it. Clear Data asks for confirmation.
+- **Device-aware bundle import.** While streaming a bundle, splits for ABIs the device can't run (x86,
+  mips) and languages it isn't set to are skipped, not written. Density splits are never dropped.
+- **No redundant refresh.** After the first load, returning to the screen only runs the (off-thread)
+  auto-freeze; the list is reloaded when something actually changed. The prefs file starts loading in
+  `Application.onCreate`, so the first main-thread read doesn't wait on disk.
+- **Bounded icon loading** (two at a time) so a fling can't start dozens of IPC calls at once.
+- **Rotation no longer recreates `MainActivity`**, so it can't cancel an import or microG install.
+- **Build:** APK assets stored uncompressed (they're already compressed), English-only resources, and
+  CI runs tests + release build in one Gradle invocation.
 - **Crash logging** installs before Bcore attaches, keeps a capped history, and records device info.
 - Release builds use **R8 + resource shrinking**; names of host code are kept so stack traces in the
   Log Viewer stay readable.
 
 ## Tests
-`./gradlew testDebugUnitTest` runs JVM unit tests for the pure logic in `Validation.kt`.
+`gradle testDebugUnitTest` runs JVM unit tests for the pure logic in `Validation.kt` (including the
+split filter) and `MicroGPlan.kt` (manifest parsing, install planning, state).
 

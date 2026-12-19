@@ -49,10 +49,16 @@ class MainActivity : AppCompatActivity() {
     private var knownPackages: Set<String> = emptySet()
     private var refreshJob: Job? = null
     private var importing = false
+    private var microgBundle: List<BundledApk> = emptyList()
+    private var microgState = MicroGPlan.State.NOT_BUNDLED
+
+    /** The app list only changes through this screen, so after the first load onResume skips it. */
+    private var loadedOnce = false
 
     private lateinit var adapter: VirtualAppAdapter
     private lateinit var statusText: TextView
     private lateinit var microgCardText: TextView
+    private lateinit var microgBtn: Button
     private lateinit var emptyText: TextView
     private lateinit var searchBox: EditText
 
@@ -92,16 +98,12 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.WHITE)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val microgBtn = Button(this).apply {
-            text = "Open"
+        microgBtn = Button(this).apply {
+            text = "…"
             textSize = 12f
-            setOnClickListener {
-                launchByPackage(
-                    SandboxBridge.PKG_MICROG_GMS,
-                    "Install microG GmsCore APK into TinyBox first."
-                )
-            }
+            setOnClickListener { onMicroGButton() }
         }
+        microgCard.setOnLongClickListener { showMicroGOptions(); true }
         microgCard.addView(microgCardText)
         microgCard.addView(microgBtn)
 
@@ -193,8 +195,16 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Single load path: auto-freeze (if enabled) and list refresh run together, off-thread.
-        refreshInstalledApps(autoFreeze = true)
+        if (!loadedOnce) {
+            // Single load path: auto-freeze (if enabled) and list refresh run together, off-thread.
+            refreshInstalledApps(autoFreeze = true)
+        } else {
+            // Coming back from a dialog or a sandboxed app: the list can't have changed, so only
+            // the (cheap, off-thread, no-op when disabled) auto-freeze needs to run.
+            lifecycleScope.launch(Dispatchers.IO) {
+                SandboxBridge.autoFreezeBackgroundApps(this@MainActivity, null)
+            }
+        }
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
@@ -240,11 +250,13 @@ class MainActivity : AppCompatActivity() {
     private fun refreshInstalledApps(autoFreeze: Boolean = false) {
         refreshJob?.cancel()
         refreshJob = lifecycleScope.launch {
-            val apps = withContext(Dispatchers.IO) {
+            val (apps, bundle) = withContext(Dispatchers.IO) {
                 if (autoFreeze) SandboxBridge.autoFreezeBackgroundApps(this@MainActivity, null)
-                SandboxBridge.getInstalledApps(this@MainActivity)
+                SandboxBridge.getInstalledApps(this@MainActivity) to MicroGManager.bundle(this@MainActivity)
             }
             allApps = apps
+            microgBundle = bundle
+            loadedOnce = true
 
             val names = apps.mapTo(HashSet()) { it.packageName }
             if (names != knownPackages) {
@@ -252,16 +264,123 @@ class MainActivity : AppCompatActivity() {
                 adapter.invalidateIcons() // installs/uninstalls can change icons
             }
 
-            val gmsOk = SandboxBridge.PKG_MICROG_GMS in names
-            val vendingOk = SandboxBridge.PKG_MICROG_VENDING in names
-            microgCardText.text =
-                "microG: GmsCore ${if (gmsOk) "✓" else "✗"}  •  Companion ${if (vendingOk) "✓" else "✗"}"
-
+            renderMicroG()
             val modeLabel = if (SandboxBridge.BCORE_ACTIVE) "Active" else "Starter (:Bcore commented)"
             val freeze = if (SandboxPrefs.isAutoFreezeEnabled(this@MainActivity)) "ON" else "OFF"
             statusText.text = "Sandbox: $modeLabel  •  Apps: ${apps.size}  •  Auto-Freeze: $freeze"
             applyFilter()
+            maybePromptMicroG()
         }
+    }
+
+    // ---------------------------------------------------------------- microG
+
+    private fun installedVersions(): Map<String, Long> =
+        allApps.associate { it.packageName to it.versionCode }
+
+    /** Updates the card text and its button from the current list + bundle. Cheap, main thread. */
+    private fun renderMicroG() {
+        val installed = installedVersions()
+        val state = MicroGPlan.state(microgBundle, installed)
+        microgState = state
+        val gms = if (MicroGPlan.PKG_GMS in installed) "✓" else "✗"
+        val vending = if (MicroGPlan.PKG_VENDING in installed) "✓" else "✗"
+        val version = microgBundle.firstOrNull { it.role == MicroGPlan.ROLE_GMS }?.versionName.orEmpty()
+
+        val (text, button) = when (state) {
+            MicroGPlan.State.NOT_BUNDLED ->
+                "microG: not installed  •  not bundled in this build" to "Import"
+            MicroGPlan.State.NOT_INSTALLED ->
+                "microG: not set up  •  bundled $version ready" to "Set up"
+            MicroGPlan.State.PARTIAL ->
+                "microG: GmsCore $gms  •  Companion $vending  •  setup unfinished" to "Finish"
+            MicroGPlan.State.UPDATE_AVAILABLE ->
+                "microG: update available ($version)" to "Update"
+            MicroGPlan.State.READY ->
+                "microG: GmsCore $gms  •  Companion $vending" to "Open"
+        }
+        val warn = if (state == MicroGPlan.State.READY && SandboxBridge.BCORE_ACTIVE &&
+            !SandboxBridge.SIGNATURE_SPOOFING
+        ) "\n⚠ Needs signature spoofing in :Bcore to work for other apps" else ""
+        microgCardText.text = text + warn
+        microgBtn.text = button
+        microgBtn.isEnabled = !importing
+    }
+
+    private fun onMicroGButton() {
+        when (microgState) {
+            MicroGPlan.State.READY ->
+                launchByPackage(SandboxBridge.PKG_MICROG_GMS, "Could not open microG Settings.")
+            MicroGPlan.State.NOT_BUNDLED -> apkPicker.launch(arrayOf("*/*"))
+            else -> installMicroG(force = false)
+        }
+    }
+
+    private fun showMicroGOptions() {
+        val options = arrayOf("Reinstall bundled microG (repair)", "Open microG Settings", "Clear microG data")
+        AlertDialog.Builder(this)
+            .setTitle("microG")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> installMicroG(force = true)
+                    1 -> launchByPackage(SandboxBridge.PKG_MICROG_GMS, "microG is not installed yet.")
+                    2 -> confirmClearData(VirtualAppInfo("microG GmsCore", SandboxBridge.PKG_MICROG_GMS))
+                }
+            }
+            .show()
+    }
+
+    private fun installMicroG(force: Boolean) {
+        if (importing) {
+            toast("Another install is already running.")
+            return
+        }
+        importing = true
+        microgBtn.isEnabled = false
+        statusText.text = "Installing microG..."
+        lifecycleScope.launch {
+            try {
+                val report = withContext(Dispatchers.IO) {
+                    try {
+                        MicroGManager.installOrRepair(this@MainActivity, force)
+                    } catch (e: Exception) {
+                        MicroGManager.Report(false, "microG install error: ${e.message ?: e.javaClass.simpleName}", emptyList())
+                    }
+                }
+                statusText.text = report.message
+                toast(report.message, long = true)
+                // Whatever was installed before a failure is still worth showing.
+                refreshInstalledApps()
+            } finally {
+                importing = false
+                microgBtn.isEnabled = true
+            }
+        }
+    }
+
+    /** Offers setup once per bundled microG version; the card stays available afterwards. */
+    private fun maybePromptMicroG() {
+        if (isFinishing || isDestroyed || !SandboxBridge.BCORE_ACTIVE) return
+        val needsAction = microgState == MicroGPlan.State.NOT_INSTALLED ||
+            microgState == MicroGPlan.State.PARTIAL ||
+            microgState == MicroGPlan.State.UPDATE_AVAILABLE
+        if (!needsAction || microgBundle.isEmpty()) return
+        val key = MicroGPlan.promptKey(microgBundle)
+        if (SandboxPrefs.getMicroGPromptedVersion(this) == key) return
+        SandboxPrefs.setMicroGPromptedVersion(this, key)
+
+        val mb = (MicroGPlan.totalBytes(microgBundle) + 512 * 1024) / (1024 * 1024)
+        val update = microgState == MicroGPlan.State.UPDATE_AVAILABLE
+        AlertDialog.Builder(this)
+            .setTitle(if (update) "Update microG?" else "Set up microG?")
+            .setMessage(
+                "TinyBox includes microG (~$mb MB), an open-source replacement for Google Play " +
+                    "services, so sandboxed apps that expect Google services can run. " +
+                    "It installs into the sandbox only."
+            )
+            .setPositiveButton(if (update) "Update" else "Install") { _, _ -> installMicroG(force = false) }
+            .setNegativeButton("Later", null)
+            .show()
     }
 
     private fun applyFilter() {
@@ -311,6 +430,7 @@ class MainActivity : AppCompatActivity() {
                 refreshInstalledApps()
             } finally {
                 importing = false
+                renderMicroG() // re-enable the card button
             }
         }
     }

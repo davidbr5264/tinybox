@@ -2,6 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!--
+        configChanges on MainActivity: rotating the phone no longer destroys and rebuilds the screen
+        or cancels an in-flight import / microG install. (Dark-mode changes still recreate it so the
+        theme updates.)
+
         These permissions are held by the HOST: sandboxed apps are checked against the host's grants,
         so INTERNET / location / WAKE_LOCK / FOREGROUND_SERVICE / INSTALL_SHORTCUT are kept even
         though TinyBox's own UI doesn't use them. (QUERY_ALL_PACKAGES was dropped: it has no effect
@@ -27,7 +31,8 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTop">
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

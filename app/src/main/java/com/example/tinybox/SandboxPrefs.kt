@@ -24,9 +24,25 @@ object SandboxPrefs {
     private const val KEY_MOCK_LNG = "mock_gps_lng"
 
     /** microG packages stay alive through auto-freeze unless the person removes them. */
-    private val DEFAULT_WHITELIST = setOf("com.google.android.gms", "com.android.vending")
+    private val DEFAULT_WHITELIST = setOf(MicroGPlan.PKG_GMS, MicroGPlan.PKG_VENDING)
+
+    private const val KEY_MICROG_PROMPTED = "microg_prompted_version"
 
     private fun sp(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    /**
+     * Starts the (asynchronous) disk load of the preferences file. Call early from
+     * Application.onCreate so the first read on the main thread doesn't block on disk.
+     */
+    fun warmUp(ctx: Context) {
+        sp(ctx)
+    }
+
+    /** The bundled microG version the person was last asked about (0 = never asked). */
+    fun getMicroGPromptedVersion(ctx: Context): Long = sp(ctx).getLong(KEY_MICROG_PROMPTED, 0L)
+    fun setMicroGPromptedVersion(ctx: Context, version: Long) {
+        sp(ctx).edit().putLong(KEY_MICROG_PROMPTED, version).apply()
+    }
 
     fun isAutoFreezeEnabled(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_AUTO_FREEZE, false)
     fun setAutoFreezeEnabled(ctx: Context, enabled: Boolean) {
