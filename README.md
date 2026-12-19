@@ -1,23 +1,21 @@
-# TinyBox (Lightweight GBox-style Sandbox Starter)
+# TinyBox (Full Lightweight GBox-style Sandbox Starter)
 
 Minimal Kotlin host app designed for Huawei Y6p (Android 10 / EMUI 10.1) using **plain Android Views** (no Compose) and a single-user `Bcore` virtualization backend.
 
+## Included Features
+- **Split APK Bundle Installer** (`.apk`, `.apks`, `.xapk`, `.apkm`, `.zip`) via `SplitApkExtractor`
+- **Clone Existing Device Apps** picker
+- **microG Quick Status Card** (checks `com.google.android.gms` and `com.android.vending` + quick Open button)
+- **One-Tap Freeze All & Per-App Force Stop**
+- **Auto-Freeze on Exit** with per-app whitelist (microG whitelisted by default)
+- **Per-App Clear Cache & Clear Data**
+- **Real App Icons + Search Filter** (`VirtualAppAdapter`)
+- **Pin Home Screen Shortcuts** (`ShortcutManagerCompat`)
+- **Share-In Bridge** (`ShareBridgeActivity` for `ACTION_SEND` / `ACTION_SEND_MULTIPLE`)
+- **Per-App Device Spoofing** (manufacturer, model, Android ID saved in `SandboxPrefs`)
+- **Virtual Location (Mock GPS)** configuration dialog
+- **Diagnostic Log Viewer** (`LogViewerActivity` + `CrashLogger` with Copy & Clear Crash)
+
 ## Wiring in the `Bcore` Engine
-1. Copy the `Bcore/` module directory from an open-source BlackBox fork (e.g. `BlackBox` / `VirtualBox` supporting Android 10) into the root of this repo.
-2. Uncomment the `:Bcore` lines in:
-   - `settings.gradle.kts`
-   - `app/build.gradle.kts`
-   - `app/src/main/java/com/example/tinybox/App.kt`
-   - `app/src/main/java/com/example/tinybox/MainActivity.kt`
-3. If your `Bcore` fork uses a different package name or Gradle version, adjust the imports in `App.kt` / `MainActivity.kt` to match.
-
-## Build & Release (GitHub Actions)
-This repo includes `.github/workflows/build-apk.yml` with:
-- JDK 17 + Android NDK `r25c` (for `Bcore`'s native C++ hooks)
-- `KEYSTORE_BASE64` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` / `KEY_PASSWORD` signing (falls back to debug signing if unset)
-- Automatic GitHub Release publishing when pushing a `v*` tag:
-
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
+1. Copy the `Bcore/` module directory from an open-source BlackBox fork into the repo root.
+2. Uncomment `:Bcore` in `settings.gradle.kts`, `app/build.gradle.kts`, `App.kt`, and `SandboxBridge.kt` (and flip `BCORE_ACTIVE = true`).

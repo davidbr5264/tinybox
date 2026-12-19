@@ -1,0 +1,87 @@
+package com.example.tinybox
+
+import android.content.Context
+
+data class DeviceSpoofProfile(
+    val enabled: Boolean,
+    val manufacturer: String,
+    val model: String,
+    val androidId: String
+)
+
+data class MockLocationConfig(
+    val enabled: Boolean,
+    val latitude: Double,
+    val longitude: Double
+)
+
+object SandboxPrefs {
+    private const val PREFS = "tinybox_prefs"
+    private const val KEY_AUTO_FREEZE = "auto_freeze_enabled"
+    private const val KEY_WHITELIST = "auto_freeze_whitelist"
+    private const val KEY_MOCK_GPS_ENABLED = "mock_gps_enabled"
+    private const val KEY_MOCK_LAT = "mock_gps_lat"
+    private const val KEY_MOCK_LNG = "mock_gps_lng"
+
+    private fun sp(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun isAutoFreezeEnabled(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_AUTO_FREEZE, false)
+    fun setAutoFreezeEnabled(ctx: Context, enabled: Boolean) {
+        sp(ctx).edit().putBoolean(KEY_AUTO_FREEZE, enabled).apply()
+    }
+
+    fun getFreezeWhitelist(ctx: Context): Set<String> =
+        sp(ctx).getStringSet(KEY_WHITELIST, setOf("com.google.android.gms", "com.android.vending"))
+            ?: emptySet()
+
+    fun toggleFreezeWhitelist(ctx: Context, pkg: String): Boolean {
+        val current = getFreezeWhitelist(ctx).toMutableSet()
+        val added = if (current.contains(pkg)) {
+            current.remove(pkg); false
+        } else {
+            current.add(pkg); true
+        }
+        sp(ctx).edit().putStringSet(KEY_WHITELIST, current).apply()
+        return added
+    }
+
+    fun getSpoofProfile(ctx: Context, pkg: String): DeviceSpoofProfile {
+        val p = sp(ctx)
+        return DeviceSpoofProfile(
+            enabled = p.getBoolean("spoof_en_$pkg", false),
+            manufacturer = p.getString("spoof_mfg_$pkg", "") ?: "",
+            model = p.getString("spoof_model_$pkg", "") ?: "",
+            androidId = p.getString("spoof_aid_$pkg", "") ?: ""
+        )
+    }
+
+    fun saveSpoofProfile(ctx: Context, pkg: String, profile: DeviceSpoofProfile) {
+        sp(ctx).edit()
+            .putBoolean("spoof_en_$pkg", profile.enabled)
+            .putString("spoof_mfg_$pkg", profile.manufacturer)
+            .putString("spoof_model_$pkg", profile.model)
+            .putString("spoof_aid_$pkg", profile.androidId)
+            .apply()
+    }
+
+    fun getMockLocation(ctx: Context): MockLocationConfig {
+        val p = sp(ctx)
+        return MockLocationConfig(
+            enabled = p.getBoolean(KEY_MOCK_GPS_ENABLED, false),
+            latitude = java.lang.Double.longBitsToDouble(
+                p.getLong(KEY_MOCK_LAT, java.lang.Double.doubleToRawLongBits(1.3521))
+            ),
+            longitude = java.lang.Double.longBitsToDouble(
+                p.getLong(KEY_MOCK_LNG, java.lang.Double.doubleToRawLongBits(103.8198))
+            )
+        )
+    }
+
+    fun saveMockLocation(ctx: Context, config: MockLocationConfig) {
+        sp(ctx).edit()
+            .putBoolean(KEY_MOCK_GPS_ENABLED, config.enabled)
+            .putLong(KEY_MOCK_LAT, java.lang.Double.doubleToRawLongBits(config.latitude))
+            .putLong(KEY_MOCK_LNG, java.lang.Double.doubleToRawLongBits(config.longitude))
+            .apply()
+    }
+}
