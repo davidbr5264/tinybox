@@ -1,19 +1,25 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
-    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
-    namespace = "com.example.googlehub"
-    compileSdk = 35
+    namespace = "com.example.tinybox"
+    compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.example.googlehub"
+        applicationId = "com.example.tinybox"
         minSdk = 26
-        targetSdk = 35
+        // Intentionally kept at 28 for maximum compatibility with Android 10 (EMUI 10.1)
+        // hidden-API behavior inside Bcore virtualization hooks.
+        targetSdk = 28
         versionCode = 1
-        versionName = "1.0.0"
+        versionName = "0.1.0"
+
+        ndk {
+            // Keep APK lean for Huawei Y6p (64-bit ARM). Add "armeabi-v7a" only if needed.
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     signingConfigs {
@@ -30,8 +36,7 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -52,16 +57,14 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
-    buildFeatures {
-        compose = true
-    }
 }
 
 dependencies {
-    implementation(platform("androidx.compose:compose-bom:2024.12.01"))
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
-    implementation("androidx.activity:activity-compose:1.9.3")
-    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.activity:activity-ktx:1.9.3")
+    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    // Uncomment once you add the Bcore module directory from a BlackBox fork:
+    // implementation(project(":Bcore"))
 }

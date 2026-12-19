@@ -1,4 +1,4 @@
-name: Build Signed Release APK
+name: Build TinyBox APK
 
 on:
   push:
@@ -23,6 +23,12 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Set up Android NDK (required for Bcore C++ hooks)
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r25c
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -36,8 +42,9 @@ jobs:
           echo "$KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/release.jks"
           echo "KEYSTORE_PATH=${{ runner.temp }}/release.jks" >> $GITHUB_ENV
 
-      - name: Build Signed Release APK
+      - name: Build Release APK
         env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
@@ -48,20 +55,20 @@ jobs:
           APK_PATH=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
           VERSION="${GITHUB_REF_NAME}"
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
-            cp "$APK_PATH" "app/build/outputs/apk/release/GoogleHubLite-${VERSION}.apk"
+            cp "$APK_PATH" "app/build/outputs/apk/release/TinyBox-${VERSION}.apk"
           else
-            cp "$APK_PATH" "app/build/outputs/apk/release/GoogleHubLite-release.apk"
+            cp "$APK_PATH" "app/build/outputs/apk/release/TinyBox-release.apk"
           fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GoogleHubLite-apk
-          path: app/build/outputs/apk/release/GoogleHubLite-*.apk
+          name: TinyBox-apk
+          path: app/build/outputs/apk/release/TinyBox-*.apk
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: app/build/outputs/apk/release/GoogleHubLite-*.apk
+          files: app/build/outputs/apk/release/TinyBox-*.apk
           generate_release_notes: true

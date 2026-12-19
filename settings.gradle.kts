@@ -12,5 +12,7 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "GoogleHubLite"
+rootProject.name = "TinyBox"
 include(":app")
+// Uncomment once you add the Bcore module directory from a BlackBox fork:
+// include(":Bcore")
