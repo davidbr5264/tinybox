@@ -67,8 +67,9 @@ jobs:
           path: app/build/outputs/apk/release/TinyBox-*.apk
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v3
         with:
           files: app/build/outputs/apk/release/TinyBox-*.apk
+          fail_on_unmatched_files: true
           generate_release_notes: true
