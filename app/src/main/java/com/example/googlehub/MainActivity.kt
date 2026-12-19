@@ -144,7 +144,7 @@ class MainActivity : ComponentActivity() {
 
     private fun openInExternalNavApp() {
         val currentUrl = webViews[0]?.url ?: "https://maps.google.com"
-        val coordsMatch = Regex("@(-?\d+\.\d+),(-?\d+\.\d+)").find(currentUrl)
+        val coordsMatch = Regex("""@(-?\d+\.\d+),(-?\d+\.\d+)""").find(currentUrl)
         val targetUri = if (coordsMatch != null) {
             val (lat, lng) = coordsMatch.destructured
             Uri.parse("geo:$lat,$lng?q=$lat,$lng")
@@ -218,12 +218,13 @@ class MainActivity : ComponentActivity() {
 
                 userAgentString = userAgentString
                     .replace("; wv", "")
-                    .replace(Regex("Version/\d+\.\d+ "), "")
+                    .replace(Regex("""Version/\d+\.\d+ """), "")
             }
 
+            val webView = this
             CookieManager.getInstance().apply {
                 setAcceptCookie(true)
-                setAcceptThirdPartyCookies(this@apply, true)
+                setAcceptThirdPartyCookies(webView, true)
             }
 
             webViewClient = object : WebViewClient() {
