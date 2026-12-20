@@ -80,6 +80,12 @@ CI also sets `versionCode` from the run number and `versionName` from the `v*` t
 - Release builds use **R8 + resource shrinking**; names of host code are kept so stack traces in the
   Log Viewer stay readable.
 
+## CPU / ABI
+The APK contains both `armeabi-v7a` and `arm64-v8a` libraries. A Huawei Y6p refused an arm64-only
+build, so it evidently runs a 32-bit userspace. Sandboxed apps must then also ship 32-bit libraries
+(an app that only ships arm64 code cannot run on such a phone), and microG's 32-bit libraries are
+used. Check what your phone supports with `adb shell getprop ro.product.cpu.abilist`.
+
 ## Tests
 `gradle testDebugUnitTest` runs JVM unit tests for the pure logic in `Validation.kt` (including the
 split filter) and `MicroGPlan.kt` (manifest parsing, install planning, state).

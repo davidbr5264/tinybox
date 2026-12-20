@@ -28,8 +28,11 @@ android {
         resourceConfigurations += listOf("en")
 
         ndk {
-            // Keep APK lean for Huawei Y6p (64-bit ARM). Add "armeabi-v7a" only if needed.
-            abiFilters += listOf("arm64-v8a")
+            // The Huawei Y6p's installer rejected an arm64-only build ("not compatible with your
+            // device's CPU"): the phone runs a 32-bit userspace even though its CPU is 64-bit
+            // capable. Ship both so the same APK installs on 32-bit and 64-bit phones; Android
+            // picks the matching native libraries at install time.
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a")
         }
     }
 
