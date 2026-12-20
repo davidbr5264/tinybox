@@ -43,8 +43,10 @@ jobs:
       # the SDK is where Gradle looks first (ndkVersion in Bcore/build.gradle).
       - name: Install Android NDK 29
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.13846066" > /dev/null
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "ndk;29.0.13846066" > /dev/null
+          test -d "$ANDROID_HOME/ndk/29.0.13846066" || { echo "::error::NDK 29.0.13846066 was not installed"; exit 1; }
 
       # The wrapper jar is vendored; refuse to run it unless it is a known official Gradle jar.
       - name: Validate Gradle wrapper
@@ -85,7 +87,10 @@ jobs:
       # One Gradle invocation instead of two: configuration + JVM start-up are paid once, and a
       # failing unit test still stops the build before the APK is published.
       - name: Test and build release APK
-        run: ./gradlew testDebugUnitTest assembleRelease --no-daemon
+        run: |
+          # Uploading the repo through a browser or a zip drops the executable bit.
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest assembleRelease --no-daemon --stacktrace
 
       - name: Rename Release APK
         run: |

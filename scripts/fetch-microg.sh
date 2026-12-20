@@ -43,6 +43,8 @@ need() { command -v "$1" >/dev/null 2>&1 || fail "required tool not found: $1"; 
 
 need gh
 need sha256sum
+need unzip
+need openssl
 
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 latest_tool() { # name -> newest build-tools copy, or empty
@@ -69,13 +71,34 @@ badging_field() { # apk sed-expression
   "$AAPT2" dump badging "$1" | sed -n "$2"
 }
 
+cert_digests() { # apksigner output on stdin -> every signer certificate SHA-256, lowercase hex, one per line
+  # apksigner prints "Signer #1 certificate SHA-256 digest: ..." for one signer, but newer versions
+  # print "Signer (minSdkVersion=..., maxSdkVersion=...) certificate SHA-256 digest: ..." instead.
+  grep -oiE 'certificate SHA-256 digest: *[0-9a-f:]+' | sed -E 's/.*: *//' | tr -d ':' | tr 'A-F' 'a-f' | sort -u || true
+}
+
+v1_cert_digest() { # apk -> SHA-256 of the certificate in its v1 (JAR) signature block, if any
+  local block
+  block="$(unzip -Z1 "$1" 2>/dev/null | grep -E '^META-INF/[^/]+\.(RSA|DSA|EC)$' | head -n 1 || true)"
+  [[ -n "$block" ]] || return 0
+  unzip -p "$1" "$block" | openssl pkcs7 -inform DER -print_certs 2>/dev/null \
+    | openssl x509 -outform DER 2>/dev/null | sha256sum | cut -d' ' -f1
+}
+
 verify_cert() { # apk
   [[ -n "$CERT_PIN" ]] || return 0
-  local apksigner got
+  local apksigner out digests
   apksigner="$(latest_tool apksigner)"
-  [[ -n "$apksigner" && -x "$apksigner" ]] || fail "MICROG_CERT_SHA256 is set but apksigner was not found"
-  got="$("$apksigner" verify --print-certs "$1" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | sed -n '1p' | tr -d ':' | tr 'A-F' 'a-f')"
-  [[ "$got" == "$CERT_PIN" ]] || fail "$(basename "$1") is signed by an unexpected certificate (got '$got')"
+  [[ -n "$apksigner" && -x "$apksigner" ]] || fail "certificate pinning is on but apksigner was not found"
+  # apksigner is what proves the signature is valid; a non-zero exit means it is not.
+  out="$("$apksigner" verify --print-certs "$1" 2>&1)" \
+    || fail "apksigner rejected $(basename "$1"): $(printf '%s' "$out" | head -c 600)"
+  digests="$(printf '%s\n' "$out" | cert_digests)"
+  # Some apksigner versions print no digest line; the signature is already verified above, so
+  # read the certificate out of the v1 signature block instead.
+  [[ -n "$digests" ]] || digests="$(v1_cert_digest "$1")"
+  grep -qx "$CERT_PIN" <<<"$digests" \
+    || fail "$(basename "$1") is not signed by the pinned certificate. Found: ${digests:-none}. apksigner said: $(printf '%s' "$out" | head -c 400)"
 }
 
 # --- download -------------------------------------------------------------------------------
