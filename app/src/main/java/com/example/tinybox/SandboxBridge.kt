@@ -4,10 +4,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.drawable.Drawable
+import androidx.core.content.pm.PackageInfoCompat
 import java.io.File
-// Uncomment once :Bcore is added:
-// import androidx.core.content.pm.PackageInfoCompat
-// import top.niunaijun.blackbox.BlackBoxCore
+import top.niunaijun.blackbox.BlackBoxCore
+import top.niunaijun.blackbox.core.env.BEnvironment
 
 /**
  * Lightweight row model. Deliberately holds NO Drawable: loading every icon up-front is slow
@@ -34,18 +34,15 @@ object SandboxBridge {
     const val PKG_MICROG_GMS = MicroGPlan.PKG_GMS
     const val PKG_MICROG_VENDING = MicroGPlan.PKG_VENDING
 
-    /** True once you uncomment :Bcore calls below. */
-    const val BCORE_ACTIVE = false
+    /** The vendored engine (:Bcore, see ENGINE.md) is always present in this build. */
+    const val BCORE_ACTIVE = true
 
     /**
      * microG's GmsCore needs the OS to let it present Google's package signature to apps that ask
-     * (the FAKE_PACKAGE_SIGNATURE permission on a ROM). Inside a virtual-app engine that means the
-     * engine's virtual PackageManager must answer getPackageInfo(GET_SIGNATURES) for
-     * com.google.android.gms with Google's signature when the caller is a sandboxed app. Stock
-     * BlackBox forks do not do this. Flip this to true only after adding that hook to :Bcore;
-     * the microG card shows a warning while it is false.
+     * (the FAKE_PACKAGE_SIGNATURE permission on a ROM). The vendored engine implements that for the
+     * microG packages in Bcore's FakeSignature, hooked into its virtual PackageManager.
      */
-    const val SIGNATURE_SPOOFING = false
+    const val SIGNATURE_SPOOFING = true
 
     /** Outcome of installing one APK into the sandbox. */
     data class InstallOutcome(val success: Boolean, val packageName: String?, val message: String)
@@ -57,96 +54,77 @@ object SandboxBridge {
     @Volatile
     private var infoCache: Map<String, ApplicationInfo> = emptyMap()
 
-    /** Cheap: package names only, no label/icon loading. */
-    fun getInstalledPackageNames(): Set<String> {
-        // Uncomment once :Bcore is added:
-        // return BlackBoxCore.get().getInstalledApplications(0, USER_ID).map { it.packageName }.toSet()
-        return emptySet()
-    }
+    private val core: BlackBoxCore get() = BlackBoxCore.get()
 
-    /** Labels only (sorted). Icons are fetched lazily with [loadIcon]. */
+    /** Cheap: package names only, no label/icon loading. */
+    fun getInstalledPackageNames(): Set<String> =
+        runCatching { core.getInstalledApplications(0, USER_ID).mapTo(HashSet()) { it.packageName } }
+            .getOrDefault(emptySet())
+
+    /** Labels + versions (sorted). Icons are fetched lazily with [loadIcon]. */
     fun getInstalledApps(ctx: Context): List<VirtualAppInfo> {
-        // Uncomment once :Bcore is added. One query returns label source + version together.
-        // (Adjust to your fork: some expose getInstalledPackages(flags, userId), others only
-        // getInstalledApplications.)
-        /*
-        val pm = BlackBoxCore.get().bPackageManager
-        val pkgs = BlackBoxCore.get().getInstalledPackages(0, USER_ID)
-        infoCache = pkgs.mapNotNull { it.applicationInfo }.associateBy { it.packageName }
-        return pkgs.mapNotNull { p ->
-            val ai = p.applicationInfo ?: return@mapNotNull null
+        val pkgs = runCatching { core.getInstalledPackages(0, USER_ID) }.getOrNull().orEmpty()
+        val entries = pkgs.mapNotNull { p -> p.applicationInfo?.let { ai -> p to ai } }
+        infoCache = entries.associate { (p, ai) -> p.packageName to ai }
+        val pm = BlackBoxCore.getPackageManager()
+        return entries.map { (p, ai) ->
             val label = runCatching { ai.loadLabel(pm).toString() }.getOrDefault(p.packageName)
             VirtualAppInfo(label, p.packageName, PackageInfoCompat.getLongVersionCode(p))
         }.sortedBy { it.label.lowercase() }
-        */
-        infoCache = emptyMap()
-        return emptyList()
     }
 
     /** Loads one app's icon on demand. Safe to call from any background thread. */
     fun loadIcon(ctx: Context, packageName: String): Drawable? {
         val info = infoCache[packageName] ?: return null
-        // Uncomment once :Bcore is added:
-        // return runCatching { info.loadIcon(BlackBoxCore.get().bPackageManager) }.getOrNull()
-        return null
+        return runCatching { info.loadIcon(BlackBoxCore.getPackageManager()) }.getOrNull()
     }
 
-    fun installApkFile(ctx: Context, apkFile: File): String {
-        if (!BCORE_ACTIVE) {
-            return "Copied ${apkFile.name} (${apkFile.length() / 1024} KB). Uncomment :Bcore to install."
-        }
-        return installApkFileResult(ctx, apkFile).message
-    }
+    fun installApkFile(ctx: Context, apkFile: File): String = installApkFileResult(ctx, apkFile).message
 
     /** Structured variant used by [MicroGManager], which needs to know whether each step worked. */
-    fun installApkFileResult(ctx: Context, apkFile: File): InstallOutcome {
-        // Uncomment once :Bcore is added:
-        /*
-        val res = BlackBoxCore.get().installPackageAsUser(apkFile, USER_ID)
-        return if (res.success) InstallOutcome(true, res.packageName, "Installed: ${res.packageName}")
-               else InstallOutcome(false, null, "Install failed: ${res.msg}")
-        */
-        return InstallOutcome(false, null, "Sandbox engine (:Bcore) is not active.")
+    fun installApkFileResult(ctx: Context, apkFile: File): InstallOutcome = try {
+        val res = core.installPackageAsUser(apkFile, USER_ID)
+        if (res.success) InstallOutcome(true, res.packageName, "Installed: ${res.packageName}")
+        else InstallOutcome(false, null, "Install failed: ${res.msg}")
+    } catch (e: Exception) {
+        InstallOutcome(false, null, "Install error: ${e.message ?: e.javaClass.simpleName}")
     }
 
-    /** [apkFiles] must be ordered base-first (see [SplitApkExtractor]). */
+    /**
+     * [apkFiles] must be ordered base-first and all live in one directory (see [SplitApkExtractor]):
+     * the engine treats every other .apk next to the base as one of its splits.
+     */
     fun installSplitApks(ctx: Context, apkFiles: List<File>): String {
         if (apkFiles.isEmpty()) return "No APK files found in bundle."
-        // Uncomment once :Bcore is added:
-        /*
-        val results = apkFiles.map { BlackBoxCore.get().installPackageAsUser(it, USER_ID) }
-        val ok = results.count { it.success }
-        val lastPkg = results.firstOrNull { it.success }?.packageName ?: "unknown"
-        return if (ok == apkFiles.size) "Installed split bundle ($ok APKs): $lastPkg"
-               else "Installed $ok/${apkFiles.size} splits."
-        */
-        return "Extracted ${apkFiles.size} split APK(s). Uncomment :Bcore to install."
+        if (apkFiles.size == 1) return installApkFileResult(ctx, apkFiles[0]).message
+        val base = apkFiles[0]
+        if (apkFiles.any { it.parentFile != base.parentFile }) {
+            return "Install failed: bundle files are not in one folder."
+        }
+        return try {
+            val res = core.installPackageWithSplitsAsUser(base, USER_ID)
+            if (res.success) "Installed split bundle (${apkFiles.size} APKs): ${res.packageName}"
+            else "Install failed: ${res.msg}"
+        } catch (e: Exception) {
+            "Install error: ${e.message ?: e.javaClass.simpleName}"
+        }
     }
 
-    fun cloneInstalledApp(packageName: String): String {
-        // Uncomment once :Bcore is added:
-        /*
-        val res = BlackBoxCore.get().installPackageAsUser(packageName, USER_ID)
-        return if (res.success) "Cloned: $packageName" else "Clone failed: ${res.msg}"
-        */
-        return "Would clone $packageName. Uncomment :Bcore to activate."
+    fun cloneInstalledApp(packageName: String): String = try {
+        val res = core.installPackageAsUser(packageName, USER_ID)
+        if (res.success) "Cloned: $packageName" else "Clone failed: ${res.msg}"
+    } catch (e: Exception) {
+        "Clone error: ${e.message ?: e.javaClass.simpleName}"
     }
 
-    fun launchApp(packageName: String): Boolean {
-        // Uncomment once :Bcore is added:
-        // return BlackBoxCore.get().launchApk(packageName, USER_ID)
-        return false
-    }
+    fun launchApp(packageName: String): Boolean =
+        runCatching { core.launchApk(packageName, USER_ID) }.getOrDefault(false)
 
-    fun launchIntent(intent: Intent, packageName: String): Boolean {
-        // Uncomment once :Bcore is added:
-        // return BlackBoxCore.get().startActivity(intent.setPackage(packageName), USER_ID)
-        return false
-    }
+    fun launchIntent(intent: Intent, packageName: String): Boolean =
+        runCatching { core.startActivity(Intent(intent).setPackage(packageName), USER_ID) }.isSuccess
 
     fun stopApp(packageName: String) {
-        // Uncomment once :Bcore is added:
-        // BlackBoxCore.get().stopPackage(packageName, USER_ID)
+        runCatching { core.stopPackage(packageName, USER_ID) }
     }
 
     /** Stops every package in [packages] that isn't whitelisted. Returns how many were stopped. */
@@ -161,23 +139,20 @@ object SandboxBridge {
     }
 
     fun clearCache(ctx: Context, packageName: String): String {
-        // Uncomment once :Bcore is added:
-        /*
-        val cacheDir = File(ctx.filesDir, "blackbox/data/user/$USER_ID/$packageName/cache")
-        if (cacheDir.exists()) cacheDir.deleteRecursively()
-        */
+        runCatching {
+            BEnvironment.getDataCacheDir(packageName, USER_ID).deleteRecursively()
+            BEnvironment.getExternalDataCacheDir(packageName, USER_ID).deleteRecursively()
+        }
         return "Cleared cache for $packageName."
     }
 
     fun clearData(packageName: String): String {
-        // Uncomment once :Bcore is added:
-        // BlackBoxCore.get().clearPackage(packageName, USER_ID)
+        runCatching { core.clearPackage(packageName, USER_ID) }
         return "Cleared data for $packageName."
     }
 
     fun uninstallApp(ctx: Context, packageName: String) {
-        // Uncomment once :Bcore is added:
-        // BlackBoxCore.get().uninstallPackageAsUser(packageName, USER_ID)
+        runCatching { core.uninstallPackageAsUser(packageName, USER_ID) }
         // Don't leave orphaned spoof profiles / whitelist entries behind.
         SandboxPrefs.clearAppPrefs(ctx, packageName)
     }

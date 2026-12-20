@@ -17,9 +17,11 @@ Minimal Kotlin host app designed for Huawei Y6p (Android 10 / EMUI 10.1) using *
 - **Virtual Location (Mock GPS)** configuration dialog
 - **Diagnostic Log Viewer** (`LogViewerActivity` + `CrashLogger` with Copy & Clear Crash)
 
-## Wiring in the `Bcore` Engine
-1. Copy the `Bcore/` module directory from an open-source BlackBox fork into the repo root.
-2. Uncomment `:Bcore` in `settings.gradle.kts`, `app/build.gradle.kts`, `App.kt`, and `SandboxBridge.kt` (and flip `BCORE_ACTIVE = true`).
+## The sandbox engine
+The engine is **vendored and already wired in**: `Bcore`, `black-reflection` and `compiler` are Gradle
+modules of this repo, `App.kt` boots them, and `SandboxBridge` calls them. See `ENGINE.md` for what
+was patched and why (notably: upstream's crash-log upload was removed). The build needs **JDK 21** and
+**NDK 29.0.13846066** (CI installs both); use `./gradlew` (the wrapper is vendored).
 
 ## microG built into the app
 CI downloads the microG APKs at build time (`scripts/fetch-microg.sh`) into
@@ -37,12 +39,16 @@ Repository **variables** for the CI step: `MICROG_GMS_TAG` (pin a release; defau
 recommended), `MICROG_REQUIRED=true` (fail instead of building without microG). Locally, run
 `GH_TOKEN=… scripts/fetch-microg.sh` with `gh` and the Android SDK build-tools installed.
 
-**Two things this does not solve (they live in `:Bcore`, not here):**
-1. *Signature spoofing.* microG only works for other apps if the engine's virtual PackageManager
-   reports Google's signature for `com.google.android.gms` to sandboxed callers. Stock BlackBox forks
-   don't. `SandboxBridge.SIGNATURE_SPOOFING` is `false` until you add that hook, and the card says so.
-2. *Split installs.* `installSplitApks` calls `installPackageAsUser` once per split, which treats each
-   as a separate package. Unless your fork installs real split sets, merge splits into one APK first.
+**Signature spoofing** (needed for Google's client libraries to accept microG) is implemented in the
+engine: `Bcore/.../FakeSignature.java`. It only applies to `com.google.android.gms` and
+`com.android.vending`, and reads the certificate from microG's own `fake-signature` resource.
+
+**Variant:** microG ships a standard build and a `-hw` build for Huawei phones on the stock OS. The
+standard build is bundled by default; set the repo variable `MICROG_VARIANT=hw` to switch. The
+signing certificate is pinned by default (NOGAPPS Project key); override with `MICROG_CERT_SHA256`.
+
+**Not verified on a device.** None of this has been run on hardware, and Google sign-in inside any
+virtual-app engine is hit-and-miss. Test on the phone before depending on it.
 
 ## Release signing (important for updates)
 CI signs the release APK with your keystore if these repository secrets exist: `KEYSTORE_BASE64`

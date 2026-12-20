@@ -9,9 +9,13 @@
 # Optional environment:
 #   MICROG_GMS_TAG      GmsCore release tag to use (default: latest). Pin this for reproducible builds.
 #   MICROG_STORE_TAG    FakeStore release tag, used only if the GmsCore release has no companion APK.
-#   MICROG_CERT_SHA256  If set, every APK must be signed by a certificate with this SHA-256 digest
-#                       (hex, colons optional). Strongly recommended: it is what stops a tampered
-#                       release asset from being bundled.
+#   MICROG_VARIANT      "standard" (default) or "hw". microG publishes a "-hw" build for Huawei
+#                       phones on the stock OS (it drops the system-only location-provider services
+#                       and adds Huawei AppGallery glue). Try standard first; switch if it misbehaves.
+#   MICROG_CERT_SHA256  Every APK must be signed by a certificate with this SHA-256 digest (hex,
+#                       colons optional). Defaults to the NOGAPPS Project key that signs microG's
+#                       releases (verified against v0.3.18.252432); set to "none" to disable. This is
+#                       what stops a tampered release asset from being bundled.
 #   MICROG_GMS_REPO / MICROG_STORE_REPO   override the source repositories.
 #
 # The output directory is only touched once everything has been downloaded and verified, so a
@@ -23,7 +27,16 @@ GMS_REPO="${MICROG_GMS_REPO:-microg/GmsCore}"
 STORE_REPO="${MICROG_STORE_REPO:-microg/FakeStore}"
 GMS_TAG="${MICROG_GMS_TAG:-}"
 STORE_TAG="${MICROG_STORE_TAG:-}"
-CERT_PIN="$(printf '%s' "${MICROG_CERT_SHA256:-}" | tr -d ':' | tr 'A-F' 'a-f')"
+VARIANT="${MICROG_VARIANT:-standard}"
+DEFAULT_CERT="9bd06727e62796c0130eb6dab39b73157451582cbd138e86c468acc395d14165"
+CERT_PIN="$(printf '%s' "${MICROG_CERT_SHA256:-$DEFAULT_CERT}" | tr -d ':' | tr 'A-F' 'a-f')"
+[[ "$CERT_PIN" != "none" ]] || CERT_PIN=""
+
+case "$VARIANT" in
+  standard) SUFFIX="" ;;
+  hw)       SUFFIX="-hw" ;;
+  *) echo "fetch-microg: MICROG_VARIANT must be 'standard' or 'hw'" >&2; exit 1 ;;
+esac
 
 fail() { echo "fetch-microg: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || fail "required tool not found: $1"; }
@@ -66,18 +79,18 @@ verify_cert() { # apk
 }
 
 # --- download -------------------------------------------------------------------------------
-echo "Fetching GmsCore from $GMS_REPO ${GMS_TAG:-(latest)}"
+echo "Fetching GmsCore ($VARIANT) from $GMS_REPO ${GMS_TAG:-(latest)}"
 download "$GMS_REPO" "$GMS_TAG" 'com.google.android.gms-*.apk'
-GMS_FILE="$(pick '^com\.google\.android\.gms-[0-9]+\.apk$')"
-[[ -n "$GMS_FILE" ]] || fail "no plain com.google.android.gms-<version>.apk in the release; found: $(ls "$DL" | tr '\n' ' ')"
+GMS_FILE="$(pick "^com\.google\.android\.gms-[0-9]+${SUFFIX}\.apk\$")"
+[[ -n "$GMS_FILE" ]] || fail "no com.google.android.gms-<version>${SUFFIX}.apk in the release; found: $(ls "$DL" | tr '\n' ' ')"
 
 # Newer GmsCore releases ship the companion too; older setups used the separate FakeStore repo.
 download "$GMS_REPO" "$GMS_TAG" 'com.android.vending-*.apk' 2>/dev/null || true
-VEND_FILE="$(pick '^com\.android\.vending-[0-9]+\.apk$')"
+VEND_FILE="$(pick "^com\.android\.vending-[0-9]+${SUFFIX}\.apk\$")"
 if [[ -z "$VEND_FILE" ]]; then
   echo "No companion APK in the GmsCore release; trying $STORE_REPO ${STORE_TAG:-(latest)}"
   download "$STORE_REPO" "$STORE_TAG" 'com.android.vending-*.apk' 2>/dev/null || true
-  VEND_FILE="$(pick '^com\.android\.vending-[0-9]+\.apk$')"
+  VEND_FILE="$(pick "^com\.android\.vending-[0-9]+${SUFFIX}\.apk\$")"
 fi
 [[ -n "$VEND_FILE" ]] || echo "::warning::No microG companion (com.android.vending) APK found; bundling GmsCore only." >&2
 
@@ -118,6 +131,6 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     echo '```'
     grep -v '^#' "$OUT/manifest.txt" | cut -d'|' -f1,2,5,7
     echo '```'
-    [[ -n "$CERT_PIN" ]] || echo "_Certificate pinning is off (set the MICROG_CERT_SHA256 variable)._"
+    [[ -n "$CERT_PIN" ]] || echo "_Certificate pinning is OFF (MICROG_CERT_SHA256=none)._"
   } >> "$GITHUB_STEP_SUMMARY"
 fi

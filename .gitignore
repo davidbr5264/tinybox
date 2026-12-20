@@ -10,6 +10,8 @@
 local.properties
 app/build
 Bcore/build
+black-reflection/build
+compiler/build
 *.jks
 *.keystore
 # microG APKs + manifest are fetched at build time by scripts/fetch-microg.sh

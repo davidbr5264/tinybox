@@ -10,9 +10,15 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // Only for the engine's FreeReflection dependency, so nothing else can be pulled from here.
+        maven("https://jitpack.io") {
+            content { includeGroup("com.github.tiann") }
+        }
     }
 }
 rootProject.name = "TinyBox"
 include(":app")
-// Uncomment once you add the Bcore module directory from a BlackBox fork:
-// include(":Bcore")
+// Sandbox engine: vendored NewBlackbox (see ENGINE.md) and the two modules it builds with.
+include(":Bcore")
+include(":black-reflection")
+include(":compiler")

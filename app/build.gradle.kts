@@ -5,7 +5,9 @@ plugins {
 
 android {
     namespace = "com.example.tinybox"
-    compileSdk = 34
+    compileSdk = 35
+    // Matches the engine's NDK so the native libraries are stripped by the same toolchain.
+    ndkVersion = "29.0.13846066"
 
     defaultConfig {
         applicationId = "com.example.tinybox"
@@ -62,11 +64,12 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        // Bcore is compiled for Java 21; the host follows so both use one toolchain (JDK 21).
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
     }
     kotlinOptions {
-        jvmTarget = "17"
+        jvmTarget = "21"
     }
 
     lint {
@@ -80,6 +83,10 @@ android {
     }
 
     packaging {
+        // Bcore loads its native libraries from the extracted lib directory.
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
@@ -94,6 +101,5 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
 
-    // Uncomment once you add the Bcore module directory from a BlackBox fork:
-    // implementation(project(":Bcore"))
+    implementation(project(":Bcore"))
 }
