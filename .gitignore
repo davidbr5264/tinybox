@@ -17,3 +17,4 @@ compiler/build
 # microG APKs + manifest are fetched at build time by scripts/fetch-microg.sh
 app/src/main/assets/microg/*.apk
 app/src/main/assets/microg/manifest.txt
+dist/

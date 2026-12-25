@@ -90,23 +90,25 @@ object SandboxBridge {
         InstallOutcome(false, null, "Install error: ${e.message ?: e.javaClass.simpleName}")
     }
 
+    fun installSplitApks(ctx: Context, apkFiles: List<File>): String = installSplitApksResult(ctx, apkFiles).message
+
     /**
      * [apkFiles] must be ordered base-first and all live in one directory (see [SplitApkExtractor]):
      * the engine treats every other .apk next to the base as one of its splits.
      */
-    fun installSplitApks(ctx: Context, apkFiles: List<File>): String {
-        if (apkFiles.isEmpty()) return "No APK files found in bundle."
-        if (apkFiles.size == 1) return installApkFileResult(ctx, apkFiles[0]).message
+    fun installSplitApksResult(ctx: Context, apkFiles: List<File>): InstallOutcome {
+        if (apkFiles.isEmpty()) return InstallOutcome(false, null, "No APK files found in bundle.")
+        if (apkFiles.size == 1) return installApkFileResult(ctx, apkFiles[0])
         val base = apkFiles[0]
         if (apkFiles.any { it.parentFile != base.parentFile }) {
-            return "Install failed: bundle files are not in one folder."
+            return InstallOutcome(false, null, "Install failed: bundle files are not in one folder.")
         }
         return try {
             val res = core.installPackageWithSplitsAsUser(base, USER_ID)
-            if (res.success) "Installed split bundle (${apkFiles.size} APKs): ${res.packageName}"
-            else "Install failed: ${res.msg}"
+            if (res.success) InstallOutcome(true, res.packageName, "Installed split bundle (${apkFiles.size} APKs): ${res.packageName}")
+            else InstallOutcome(false, null, "Install failed: ${res.msg}")
         } catch (e: Exception) {
-            "Install error: ${e.message ?: e.javaClass.simpleName}"
+            InstallOutcome(false, null, "Install error: ${e.message ?: e.javaClass.simpleName}")
         }
     }
 

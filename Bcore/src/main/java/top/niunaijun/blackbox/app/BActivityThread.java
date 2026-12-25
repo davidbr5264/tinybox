@@ -393,6 +393,8 @@ public class BActivityThread extends IBActivityThread.Stub {
         }
 
         VirtualRuntime.setupRuntime(processName, applicationInfo);
+        // TinyBox: present the host-configured device model to this app (no-op without a profile file).
+        DeviceIdentity.apply(packageName);
 
         BRVMRuntime.get(BRVMRuntime.get().getRuntime()).setTargetSdkVersion(applicationInfo.targetSdkVersion);
         if (BuildCompat.isS()) {

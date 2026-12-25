@@ -26,13 +26,18 @@ android {
         // The UI is English-only; drop the translations that AppCompat and friends ship.
         // (resourceConfigurations is the long-standing API; it works on every AGP 8.x.)
         resourceConfigurations += listOf("en")
+    }
 
-        ndk {
-            // The Huawei Y6p's installer rejected an arm64-only build ("not compatible with your
-            // device's CPU"): the phone runs a 32-bit userspace even though its CPU is 64-bit
-            // capable. Ship both so the same APK installs on 32-bit and 64-bit phones; Android
-            // picks the matching native libraries at install time.
-            abiFilters += listOf("armeabi-v7a", "arm64-v8a")
+    // One APK per CPU type plus a universal one. The Huawei Y6p's installer rejected an arm64-only
+    // build ("not compatible with your device's CPU"): the phone runs a 32-bit userspace even though
+    // its CPU is 64-bit capable, so it needs the armeabi-v7a APK (or the universal one). Per-ABI APKs
+    // are smaller because they carry only one set of the engine's native libraries.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("armeabi-v7a", "arm64-v8a")
+            isUniversalApk = true
         }
     }
 

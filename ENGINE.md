@@ -18,6 +18,7 @@ asks modified files to say so; each changed file carries a `TinyBox` comment.
 | Split-APK install for apps cloned from the device | Ported from the CloneKu fork (Apache-2.0): upstream installed only the base APK, so apps delivered as App Bundles lost their native libraries and resources. |
 | `FLAG_SIBLING_SPLITS` + `installPackageWithSplitsAsUser` | New. The CloneKu change only covers apps already installed on the phone; this extends it to imported `.apks` / `.xapk` / `.apkm` bundles (every other `.apk` next to the base is a split). |
 | `FakeSignature` hook in `PackageManagerCompat` | microG signature spoofing. A package named `com.google.android.gms` / `com.android.vending` that requests `FAKE_PACKAGE_SIGNATURE` and declares `fake-signature` meta-data is reported to other apps with that certificate (read from the package's own string resource, so no certificate is hard-coded). Skipped if the real package exists on the device. |
+| `DeviceIdentity` hook in `BActivityThread` | Lets the host present a different device model (`Build.MANUFACTURER/BRAND/MODEL/DEVICE/PRODUCT/FINGERPRINT`) to sandboxed apps, from profile files in the host's `files/device_profiles/`. Applied once per app process, before the app's code runs. Apps that read system properties natively still see the real phone. |
 | Host package added to the native hidden-path list | Upstream only hides its own package name. |
 
 ## Things to know

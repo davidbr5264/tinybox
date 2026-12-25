@@ -24,7 +24,7 @@ object SandboxPrefs {
     private const val KEY_MOCK_LNG = "mock_gps_lng"
 
     /** microG packages stay alive through auto-freeze unless the person removes them. */
-    private val DEFAULT_WHITELIST = setOf(MicroGPlan.PKG_GMS, MicroGPlan.PKG_VENDING)
+    private val DEFAULT_WHITELIST = setOf(MicroGPlan.PKG_GMS, MicroGPlan.PKG_VENDING, GoogleStackPlan.PKG_GSF)
 
     private const val KEY_MICROG_PROMPTED = "microg_prompted_version"
 
@@ -36,6 +36,28 @@ object SandboxPrefs {
      */
     fun warmUp(ctx: Context) {
         sp(ctx)
+    }
+
+    /** Which Google-services provider TinyBox installed (microG, real Google, or none). */
+    fun getStackMode(ctx: Context): StackMode = StackMode.fromKey(sp(ctx).getString("stack_mode", null))
+    fun setStackMode(ctx: Context, mode: StackMode) {
+        sp(ctx).edit().putString("stack_mode", mode.key).apply()
+    }
+
+    /** Personal "does it work?" note per app: "ok", "bad" or "" (no note). */
+    fun getCompatMark(ctx: Context, pkg: String): String = sp(ctx).getString("compat_$pkg", "") ?: ""
+    fun setCompatMark(ctx: Context, pkg: String, mark: String) {
+        val e = sp(ctx).edit()
+        if (mark.isEmpty()) e.remove("compat_$pkg") else e.putString("compat_$pkg", mark)
+        e.apply()
+    }
+
+    /** Device identity shown to sandboxed apps: preset id ("" = real phone) and who sees it. */
+    fun getIdentityProfileId(ctx: Context): String = sp(ctx).getString("identity_profile", "") ?: ""
+    fun getIdentityScope(ctx: Context): IdentityScope =
+        IdentityScope.fromKey(sp(ctx).getString("identity_scope", null))
+    fun setIdentity(ctx: Context, profileId: String, scope: IdentityScope) {
+        sp(ctx).edit().putString("identity_profile", profileId).putString("identity_scope", scope.key).apply()
     }
 
     /** The bundled microG version the person was last asked about (0 = never asked). */
@@ -93,6 +115,7 @@ object SandboxPrefs {
             .remove("spoof_mfg_$pkg")
             .remove("spoof_model_$pkg")
             .remove("spoof_aid_$pkg")
+            .remove("compat_$pkg")
         if (pkg !in DEFAULT_WHITELIST && p.contains(KEY_WHITELIST)) {
             val current = getFreezeWhitelist(ctx)
             if (pkg in current) editor.putStringSet(KEY_WHITELIST, current - pkg)

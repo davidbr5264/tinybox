@@ -57,6 +57,8 @@ jobs:
 
       # Bundles microG into the APK. Set repository *variables* (Settings > Variables):
       #   MICROG_GMS_TAG       pin a GmsCore release for reproducible builds (default: latest)
+      #   MICROG_BUNDLE=false  keep microG OUT of the app (a much smaller APK); the microG APKs are
+      #                        attached to the release instead and imported from the card.
       #   MICROG_VARIANT       "standard" (default) or "hw" (microG's Huawei build)
       #   MICROG_CERT_SHA256   override the pinned microG signing certificate (default: NOGAPPS key)
       #   MICROG_REQUIRED=true fail the build instead of shipping without microG
@@ -68,7 +70,8 @@ jobs:
           MICROG_GMS_TAG: ${{ vars.MICROG_GMS_TAG }}
           MICROG_VARIANT: ${{ vars.MICROG_VARIANT }}
           MICROG_CERT_SHA256: ${{ vars.MICROG_CERT_SHA256 }}
-        run: bash scripts/fetch-microg.sh
+          MICROG_OUT: ${{ vars.MICROG_BUNDLE == 'false' && 'dist/microg' || 'app/src/main/assets/microg' }}
+        run: bash scripts/fetch-microg.sh "$MICROG_OUT"
 
       - name: Warn when building without microG
         if: ${{ steps.microg.outcome == 'failure' }}
@@ -92,26 +95,33 @@ jobs:
           chmod +x gradlew
           ./gradlew testDebugUnitTest assembleRelease --no-daemon --stacktrace
 
-      - name: Rename Release APK
+      # abi splits produce three APKs: armeabi-v7a, arm64-v8a and universal.
+      - name: Rename release APKs
         run: |
-          APK_PATH=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
-          VERSION="${GITHUB_REF_NAME}"
-          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
-            cp "$APK_PATH" "app/build/outputs/apk/release/TinyBox-${VERSION}.apk"
-          else
-            cp "$APK_PATH" "app/build/outputs/apk/release/TinyBox-release.apk"
-          fi
+          OUT=app/build/outputs/apk/release
+          LABEL="release"
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then LABEL="${GITHUB_REF_NAME}"; fi
+          for f in "$OUT"/*-release.apk; do
+            abi="$(basename "$f" -release.apk)"; abi="${abi#app-}"
+            cp "$f" "$OUT/TinyBox-${LABEL}-${abi}.apk"
+          done
+          ls -la "$OUT"/TinyBox-*.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: TinyBox-apk
-          path: app/build/outputs/apk/release/TinyBox-*.apk
+          path: |
+            app/build/outputs/apk/release/TinyBox-*.apk
+            dist/microg/*.apk
+          if-no-files-found: error
 
       - name: Publish GitHub Release
         if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v3
         with:
-          files: app/build/outputs/apk/release/TinyBox-*.apk
-          fail_on_unmatched_files: true
+          files: |
+            app/build/outputs/apk/release/TinyBox-*.apk
+            dist/microg/*.apk
+          fail_on_unmatched_files: false
           generate_release_notes: true

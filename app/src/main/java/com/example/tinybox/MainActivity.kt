@@ -51,6 +51,7 @@ class MainActivity : AppCompatActivity() {
     private var importing = false
     private var microgBundle: List<BundledApk> = emptyList()
     private var microgState = MicroGPlan.State.NOT_BUNDLED
+    private var googleMode = false
 
     /** The app list only changes through this screen, so after the first load onResume skips it. */
     private var loadedOnce = false
@@ -63,6 +64,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var searchBox: EditText
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private val manyPicker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) importManyApks(uris)
+    }
+
+    private val googlePicker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) beginGoogleImport(uris)
+    }
 
     private val apkPicker = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -211,6 +220,9 @@ class MainActivity : AppCompatActivity() {
         menu.add(0, 1, 0, "Auto-Freeze Settings")
         menu.add(0, 2, 1, "Virtual Location (Mock GPS)")
         menu.add(0, 3, 2, "Diagnostic Logs")
+        menu.add(0, 4, 3, "Device Identity")
+        menu.add(0, 5, 4, "Google Mode (own APKs)")
+        menu.add(0, 6, 5, "Memory")
         return true
     }
 
@@ -219,7 +231,187 @@ class MainActivity : AppCompatActivity() {
             1 -> { showAutoFreezeDialog(); true }
             2 -> { showMockGpsDialog(); true }
             3 -> { startActivity(Intent(this, LogViewerActivity::class.java)); true }
+            4 -> { showDeviceIdentityDialog(); true }
+            5 -> { showGoogleModeDialog(); true }
+            6 -> { showMemoryDialog(); true }
             else -> super.onOptionsItemSelected(item)
+        }
+    }
+
+    // ------------------------------------------------------------ Google mode (own APKs)
+
+    private fun showInfoDialog(title: String, message: String) {
+        AlertDialog.Builder(this).setTitle(title).setMessage(message).setPositiveButton("OK", null).show()
+    }
+
+    private fun showGoogleModeDialog() {
+        val state = when (SandboxPrefs.getStackMode(this)) {
+            StackMode.GOOGLE -> "Google's apps are installed."
+            StackMode.MICROG -> "microG is installed."
+            StackMode.NONE -> "No Google-services provider is installed."
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Google mode")
+            .setMessage(
+                "$state\n\nTinyBox can install Google's own Play services, Services Framework and " +
+                    "Play Store inside the sandbox, but it cannot supply them: they are Google's " +
+                    "proprietary apps. Download the three APKs yourself (the build this phone can run, " +
+                    "usually 32-bit) and select all three together.\n\n" +
+                    "Installing replaces microG and deletes its data. Google may restrict sign-ins from " +
+                    "an unfamiliar device. This mode is untested."
+            )
+            .setPositiveButton("Choose APKs") { _, _ -> googlePicker.launch(arrayOf("*/*")) }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun beginGoogleImport(uris: List<Uri>) {
+        if (importing) {
+            toast("Another install is already running.")
+            return
+        }
+        importing = true
+        microgBtn.isEnabled = false
+        statusText.text = "Checking the Google APKs..."
+        lifecycleScope.launch {
+            val staged = withContext(Dispatchers.IO) { GoogleStackManager.stage(this@MainActivity, uris) }
+            val problem = staged.problem
+            if (problem != null) {
+                withContext(Dispatchers.IO) { GoogleStackManager.discard(staged) }
+                finishGoogleBusy()
+                showInfoDialog("Cannot install these files", problem)
+                return@launch
+            }
+            val replacing = SandboxPrefs.getStackMode(this@MainActivity) != StackMode.NONE ||
+                MicroGPlan.PKG_GMS in installedVersions()
+            val list = staged.groups.joinToString("\n") { "• ${GoogleStackPlan.label(it.pkg)}  (${it.name})" }
+            val note = if (replacing) "\n\nThis replaces the current Google-services provider and deletes its data." else ""
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("Install Google apps?")
+                .setMessage(list + note)
+                .setPositiveButton("Install") { _, _ -> runGoogleInstall(staged) }
+                .setNegativeButton("Cancel") { _, _ -> cancelGoogleImport(staged) }
+                .setOnCancelListener { cancelGoogleImport(staged) }
+                .show()
+        }
+    }
+
+    private fun cancelGoogleImport(staged: GoogleStackManager.Staged) {
+        lifecycleScope.launch {
+            withContext(Dispatchers.IO) { GoogleStackManager.discard(staged) }
+            finishGoogleBusy()
+        }
+    }
+
+    private fun runGoogleInstall(staged: GoogleStackManager.Staged) {
+        statusText.text = "Installing Google apps..."
+        lifecycleScope.launch {
+            try {
+                val report = withContext(Dispatchers.IO) {
+                    try {
+                        GoogleStackManager.install(this@MainActivity, staged)
+                    } catch (e: Exception) {
+                        MicroGManager.Report(false, "Install error: ${e.message ?: e.javaClass.simpleName}", emptyList())
+                    } finally {
+                        GoogleStackManager.discard(staged)
+                    }
+                }
+                statusText.text = report.message
+                toast(report.message, long = true)
+                refreshInstalledApps()
+            } finally {
+                finishGoogleBusy()
+            }
+        }
+    }
+
+    private fun finishGoogleBusy() {
+        importing = false
+        renderMicroG()
+    }
+
+    private fun confirmRemoveGoogle(thenMicroG: Boolean) {
+        AlertDialog.Builder(this)
+            .setTitle("Remove Google apps?")
+            .setMessage("Play services, the Services Framework and the Play Store are deleted from the sandbox, with their data.")
+            .setPositiveButton("Remove") { _, _ ->
+                lifecycleScope.launch {
+                    withContext(Dispatchers.IO) { GoogleStackManager.removeAll(this@MainActivity) }
+                    refreshInstalledApps()
+                    if (thenMicroG) installMicroG(force = false)
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    // ------------------------------------------------------------ memory
+
+    private fun showMemoryDialog() {
+        lifecycleScope.launch {
+            val text = withContext(Dispatchers.IO) {
+                runCatching { MemoryProbe.report(applicationContext) }
+                    .getOrElse { "Could not read memory use: ${it.message ?: it.javaClass.simpleName}" }
+            }
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("Memory")
+                .setMessage(text)
+                .setPositiveButton("Stop idle apps") { _, _ ->
+                    lifecycleScope.launch {
+                        val n = withContext(Dispatchers.IO) {
+                            SandboxBridge.stopAll(
+                                SandboxBridge.getInstalledPackageNames(),
+                                SandboxPrefs.getFreezeWhitelist(this@MainActivity)
+                            )
+                        }
+                        toast("Stopped $n app(s). Whitelisted apps keep running.")
+                    }
+                }
+                .setNegativeButton("Close", null)
+                .show()
+        }
+    }
+
+    // ------------------------------------------------------------ device identity
+
+    private fun showDeviceIdentityDialog() {
+        val presets = DeviceProfiles.PRESETS
+        val labels = (listOf("Off: your real phone (${android.os.Build.MODEL})") + presets.map { it.label }).toTypedArray()
+        var checked = presets.indexOfFirst { it.id == SandboxPrefs.getIdentityProfileId(this) } + 1
+        AlertDialog.Builder(this)
+            .setTitle("Device identity")
+            .setSingleChoiceItems(labels, checked) { _, which -> checked = which }
+            .setPositiveButton("Next") { _, _ ->
+                if (checked == 0) saveDeviceIdentity("", IdentityScope.GOOGLE)
+                else chooseIdentityScope(presets[checked - 1])
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun chooseIdentityScope(profile: DeviceProfile) {
+        val scopes = listOf(IdentityScope.GOOGLE, IdentityScope.ALL)
+        val options = arrayOf("Google services only (recommended)", "Every sandboxed app")
+        AlertDialog.Builder(this)
+            .setTitle("Show ${profile.label} to")
+            .setItems(options) { _, which -> saveDeviceIdentity(profile.id, scopes[which]) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun saveDeviceIdentity(profileId: String, scope: IdentityScope) {
+        SandboxPrefs.setIdentity(this, profileId, scope)
+        lifecycleScope.launch {
+            val message = withContext(Dispatchers.IO) {
+                runCatching { DeviceIdentityStore.sync(applicationContext) }
+                    .getOrElse { "Could not save the device identity: ${it.message ?: it.javaClass.simpleName}" }
+            }
+            statusText.text = message
+            toast(
+                if (profileId.isEmpty()) message
+                else "$message Affected apps were stopped. This does not make the phone certified; Play Integrity checks still fail.",
+                long = true
+            )
         }
     }
 
@@ -281,6 +473,16 @@ class MainActivity : AppCompatActivity() {
     /** Updates the card text and its button from the current list + bundle. Cheap, main thread. */
     private fun renderMicroG() {
         val installed = installedVersions()
+        if (SandboxPrefs.getStackMode(this) == StackMode.GOOGLE) {
+            googleMode = true
+            fun tick(pkg: String) = if (pkg in installed) "✓" else "✗"
+            microgCardText.text = "Google: Play services ${tick(MicroGPlan.PKG_GMS)}  •  " +
+                "Framework ${tick(GoogleStackPlan.PKG_GSF)}  •  Store ${tick(MicroGPlan.PKG_VENDING)}"
+            microgBtn.text = "Open Store"
+            microgBtn.isEnabled = !importing
+            return
+        }
+        googleMode = false
         val state = MicroGPlan.state(microgBundle, installed)
         microgState = state
         val gms = if (MicroGPlan.PKG_GMS in installed) "✓" else "✗"
@@ -308,15 +510,28 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onMicroGButton() {
+        if (googleMode) {
+            launchByPackage(MicroGPlan.PKG_VENDING, "The Play Store is not installed.")
+            return
+        }
         when (microgState) {
             MicroGPlan.State.READY ->
                 launchByPackage(SandboxBridge.PKG_MICROG_GMS, "Could not open microG Settings.")
-            MicroGPlan.State.NOT_BUNDLED -> apkPicker.launch(arrayOf("*/*"))
+            MicroGPlan.State.NOT_BUNDLED -> manyPicker.launch(arrayOf("*/*"))
             else -> installMicroG(force = false)
         }
     }
 
     private fun showMicroGOptions() {
+        if (googleMode) {
+            AlertDialog.Builder(this)
+                .setTitle("Google apps")
+                .setItems(arrayOf("Switch back to microG", "Remove Google apps")) { _, which ->
+                    if (which == 0) confirmRemoveGoogle(thenMicroG = true) else confirmRemoveGoogle(thenMicroG = false)
+                }
+                .show()
+            return
+        }
         val options = arrayOf("Reinstall bundled microG (repair)", "Open microG Settings", "Clear microG data")
         AlertDialog.Builder(this)
             .setTitle("microG")
@@ -347,6 +562,7 @@ class MainActivity : AppCompatActivity() {
                         MicroGManager.Report(false, "microG install error: ${e.message ?: e.javaClass.simpleName}", emptyList())
                     }
                 }
+                if (report.ok) SandboxPrefs.setStackMode(this@MainActivity, StackMode.MICROG)
                 statusText.text = report.message
                 toast(report.message, long = true)
                 // Whatever was installed before a failure is still worth showing.
@@ -360,7 +576,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Offers setup once per bundled microG version; the card stays available afterwards. */
     private fun maybePromptMicroG() {
-        if (isFinishing || isDestroyed || !SandboxBridge.BCORE_ACTIVE) return
+        if (isFinishing || isDestroyed || !SandboxBridge.BCORE_ACTIVE || googleMode) return
         val needsAction = microgState == MicroGPlan.State.NOT_INSTALLED ||
             microgState == MicroGPlan.State.PARTIAL ||
             microgState == MicroGPlan.State.UPDATE_AVAILABLE
@@ -386,7 +602,14 @@ class MainActivity : AppCompatActivity() {
     private fun applyFilter() {
         val q = Validation.normalizeQuery(searchBox.text?.toString().orEmpty())
         val filtered = if (q.isEmpty()) allApps else allApps.filter { Validation.matches(it.searchKey, q) }
-        adapter.submitList(filtered)
+        // Personal compatibility notes ("works" / "doesn't work") are shown as a suffix.
+        adapter.submitList(filtered.map {
+            when (SandboxPrefs.getCompatMark(this, it.packageName)) {
+                "ok" -> it.copy(label = it.label + "  ✓")
+                "bad" -> it.copy(label = it.label + "  ✗")
+                else -> it
+            }
+        })
         updateEmptyText()
     }
 
@@ -410,27 +633,60 @@ class MainActivity : AppCompatActivity() {
         statusText.text = "Processing APK / split bundle..."
         lifecycleScope.launch {
             try {
-                val message = withContext(Dispatchers.IO) {
-                    var result: ExtractResult? = null
-                    try {
-                        result = SplitApkExtractor.extractToTemp(this@MainActivity, uri)
-                        when (result.apks.size) {
-                            0 -> "No APK files found in the selected file."
-                            1 -> SandboxBridge.installApkFile(this@MainActivity, result.apks.first())
-                            else -> SandboxBridge.installSplitApks(this@MainActivity, result.apks)
-                        }
-                    } catch (e: Exception) {
-                        "Import error: ${e.message ?: e.javaClass.simpleName}"
-                    } finally {
-                        result?.tempDir?.deleteRecursively()
-                    }
-                }
+                val message = withContext(Dispatchers.IO) { installUriBlocking(uri) }
                 statusText.text = message
                 toast(message, long = true)
                 refreshInstalledApps()
             } finally {
                 importing = false
                 renderMicroG() // re-enable the card button
+            }
+        }
+    }
+
+    /** Extracts one picked file (APK or bundle) and installs it. Blocking: Dispatchers.IO only. */
+    private fun installUriBlocking(uri: Uri): String {
+        var result: ExtractResult? = null
+        return try {
+            result = SplitApkExtractor.extractToTemp(this, uri)
+            when (result.apks.size) {
+                0 -> "No APK files found in the selected file."
+                1 -> SandboxBridge.installApkFile(this, result.apks.first())
+                else -> SandboxBridge.installSplitApks(this, result.apks)
+            }
+        } catch (e: Exception) {
+            "Import error: ${e.message ?: e.javaClass.simpleName}"
+        } finally {
+            result?.tempDir?.deleteRecursively()
+        }
+    }
+
+    /** Several files at once (e.g. microG's two APKs). Core services go first, whatever the pick order. */
+    private fun importManyApks(uris: List<Uri>) {
+        if (uris.size == 1) {
+            importApkOrBundle(uris[0])
+            return
+        }
+        if (importing) {
+            toast("An import is already running.")
+            return
+        }
+        importing = true
+        statusText.text = "Importing ${uris.size} files..."
+        lifecycleScope.launch {
+            try {
+                val lines = withContext(Dispatchers.IO) {
+                    uris.map { it to SplitApkExtractor.getDisplayName(this@MainActivity, it) }
+                        .sortedBy { if ("gms" in it.second.lowercase()) 0 else 1 }
+                        .map { (uri, name) -> "$name: ${installUriBlocking(uri)}" }
+                }
+                val message = lines.joinToString("\n")
+                statusText.text = lines.last()
+                toast(message, long = true)
+                refreshInstalledApps()
+            } finally {
+                importing = false
+                renderMicroG()
             }
         }
     }
@@ -493,6 +749,7 @@ class MainActivity : AppCompatActivity() {
             "Pin Home Screen Shortcut",
             "Device Spoofing",
             if (whitelisted) "Remove from Auto-Freeze Whitelist" else "Add to Auto-Freeze Whitelist",
+            "Compatibility Note",
             "Uninstall"
         )
         AlertDialog.Builder(this)
@@ -515,8 +772,20 @@ class MainActivity : AppCompatActivity() {
                         val added = SandboxPrefs.toggleFreezeWhitelist(this, item.packageName)
                         toast(if (added) "Whitelisted ${item.label}" else "Removed ${item.label} from whitelist")
                     }
-                    6 -> confirmUninstall(item)
+                    6 -> showCompatDialog(item)
+                    7 -> confirmUninstall(item)
                 }
+            }
+            .show()
+    }
+
+    private fun showCompatDialog(item: VirtualAppInfo) {
+        val marks = listOf("ok", "bad", "")
+        AlertDialog.Builder(this)
+            .setTitle("How does ${item.label.removeSuffix("  ✓").removeSuffix("  ✗")} run?")
+            .setItems(arrayOf("Works for me  ✓", "Doesn't work  ✗", "Clear note")) { _, which ->
+                SandboxPrefs.setCompatMark(this, item.packageName, marks[which])
+                applyFilter()
             }
             .show()
     }
@@ -608,7 +877,7 @@ class MainActivity : AppCompatActivity() {
             setText(current.model)
         }
         val aidInput = EditText(this).apply {
-            hint = "Custom Android ID (16 hex chars, optional)"
+            hint = "Android ID (saved, not applied yet)"
             setSingleLine(true)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             setText(current.androidId)
@@ -634,7 +903,14 @@ class MainActivity : AppCompatActivity() {
                         androidId = androidId
                     )
                 )
-                toast("Spoof profile saved for ${item.label}")
+                toast("Spoof profile saved for ${item.label}. The app was stopped; it applies on its next start.")
+                lifecycleScope.launch {
+                    val message = withContext(Dispatchers.IO) {
+                        runCatching { DeviceIdentityStore.sync(applicationContext) }
+                            .getOrElse { "Could not apply the profile: ${it.message ?: it.javaClass.simpleName}" }
+                    }
+                    statusText.text = message
+                }
                 true
             }
         }
